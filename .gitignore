@@ -20,6 +20,7 @@ upload/
 
 # Logs
 *.log
+backend/logs/
 
 # Seata DM8 JDBC driver (copied locally, never committed)
 backend/env/seata/lib/*.jar
