@@ -1,0 +1,10 @@
+﻿mall-user-service-0.0.1-SNAPSHOT.jar pid=28328
+mall-cart-service-0.0.1-SNAPSHOT.jar pid=24008
+mall-product-service-0.0.1-SNAPSHOT.jar pid=31084
+mall-payment-service-0.0.1-SNAPSHOT.jar pid=32740
+mall-refund-service-0.0.1-SNAPSHOT.jar pid=32780
+mall-bill-service-0.0.1-SNAPSHOT.jar pid=34376
+mall-user-bff-0.0.1-SNAPSHOT.jar pid=34980
+mall-admin-bff-0.0.1-SNAPSHOT.jar pid=31244
+mall-gateway-0.0.1-SNAPSHOT.jar pid=36572
+mall-order-service-0.0.1-SNAPSHOT.jar pid=34724

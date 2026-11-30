@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
-  Button, Card, Descriptions, Divider, Drawer, Input, InputNumber,
-  message, Radio, Select, Space, Spin, Table, Tabs, Tag, Typography
+  Badge, Button, Card, Descriptions, Divider, Drawer, Input, InputNumber,
+  message, Radio, Segmented, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography
 } from 'antd'
 import stockApi from '@/api/adminStock'
 import { PRODUCT_STATUS_COLOR, OPERATION_STATUS_COLOR, OPERATION_STATUS_LABEL } from '@/utils/statusLabels'
@@ -32,6 +32,7 @@ export default function AdminProducts() {
   const [spuSize, setSpuSize] = useState(20)
   const [spuTotal, setSpuTotal] = useState(0)
   const [spuKeyword, setSpuKeyword] = useState('')
+  const [spuModeFilter, setSpuModeFilter] = useState('ALL')
   const [spuDrawerOpen, setSpuDrawerOpen] = useState(false)
   const [spuSaving, setSpuSaving] = useState(false)
   const [spuForm, setSpuForm] = useState(EMPTY_SPU_FORM)
@@ -250,46 +251,93 @@ export default function AdminProducts() {
     catch { /* 拦截器已提示 */ }
   }
 
+  const visibleSpus = spuModeFilter === 'ALL' ? spus : spus.filter(s => s.specMode === spuModeFilter)
+
   const spuCols = [
-    { title: 'SPU ID', dataIndex: 'spuId', width: 80 },
     {
-      title: '商品信息', dataIndex: 'title', render: (text, r) => (
-        <div>
-          <a style={{ fontWeight: 600 }} onClick={() => openEditSpu(r.spuId)}>{text}</a>
-          <div style={{ fontSize: 12, color: '#8c8c8c' }}>
-            {[r.spuCode, r.brandName, r.categoryName].filter(Boolean).join(' · ') || '-'}
+      title: 'SPU ID', dataIndex: 'spuId', width: 88, align: 'center',
+      render: v => <span style={{ fontVariantNumeric: 'tabular-nums', color: '#595959' }}>#{v}</span>
+    },
+    {
+      title: '商品信息', dataIndex: 'title', width: 280,
+      render: (text, r) => (
+        <div style={{ minWidth: 200 }}>
+          <a style={{ fontWeight: 600, fontSize: 14, color: '#1677ff' }} onClick={() => openEditSpu(r.spuId)}>{text}</a>
+          <div style={{ fontSize: 12, color: '#8c8c8c', marginTop: 2 }}>
+            {[r.spuCode, r.brandName, r.categoryName].filter(Boolean).join(' · ') || '未设置编码/品牌'}
           </div>
         </div>
       )
     },
     {
-      title: '规格模式', dataIndex: 'specMode', width: 100,
-      render: (v, r) => <Tag color={v === 'MULTI' ? 'blue' : 'default'}>{v === 'MULTI' ? `多规格 (${r.skuCount})` : '单规格'}</Tag>
+      title: '规格模式', dataIndex: 'specMode', width: 112, align: 'center',
+      render: (v, r) => (
+        <Tag color={v === 'MULTI' ? 'processing' : 'default'} style={{ margin: 0, whiteSpace: 'nowrap' }}>
+          {v === 'MULTI' ? `多规格 · ${r.skuCount}` : '单规格'}
+        </Tag>
+      )
     },
     {
-      title: '基础属性', dataIndex: 'attrSummary', width: 220,
-      render: list => (list && list.length > 0)
-        ? <Space wrap size={[4, 4]}>{list.slice(0, 3).map((t, i) => <Tag key={i} style={{ margin: 0 }}>{t}</Tag>)}</Space>
-        : <span style={{ color: '#bfbfbf' }}>-</span>
+      title: '基础属性', dataIndex: 'attrSummary', width: 270,
+      render: list => {
+        if (!list || list.length === 0) return <span style={{ color: '#bfbfbf' }}>—</span>
+        const visible = list.slice(0, 2)
+        const rest = list.slice(2)
+        return (
+          <Space wrap size={[4, 4]}>
+            {visible.map((t, i) => (
+              <Tooltip title={t} key={i}>
+                <Tag style={{ margin: 0, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {t}
+                </Tag>
+              </Tooltip>
+            ))}
+            {rest.length > 0 && (
+              <Tooltip title={<div style={{ whiteSpace: 'pre-line' }}>{list.join('\n')}</div>}>
+                <Tag color="default" style={{ margin: 0, cursor: 'pointer' }}>+{rest.length}</Tag>
+              </Tooltip>
+            )}
+          </Space>
+        )
+      }
     },
     {
-      title: '价格区间', width: 140,
-      render: (_, r) => r.maxPrice > r.minPrice
-        ? `¥${(r.minPrice / 100).toFixed(2)} ~ ¥${(r.maxPrice / 100).toFixed(2)}`
-        : `¥${((r.minPrice || 0) / 100).toFixed(2)}`
-    },
-    {
-      title: '总库存 (可用/锁/售/损)', width: 170,
-      render: (_, r) => `${r.totalAvailableStock || 0} / ${r.totalLockedStock || 0} / ${r.totalSoldStock || 0} / ${r.totalLostStock || 0}`
-    },
-    {
-      title: '状态', dataIndex: 'spuStatus', width: 90,
-      render: v => <Tag color={PRODUCT_STATUS_COLOR[v] || 'default'}>{v}</Tag>
-    },
-    {
-      title: '操作', width: 160,
+      title: '价格区间', width: 175, align: 'right',
       render: (_, r) => (
-        <Space>
+        <span style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', fontWeight: 600, color: '#262626' }}>
+          {r.maxPrice > r.minPrice
+            ? `¥${(r.minPrice / 100).toFixed(2)} ~ ¥${(r.maxPrice / 100).toFixed(2)}`
+            : `¥${((r.minPrice || 0) / 100).toFixed(2)}`}
+        </span>
+      )
+    },
+    {
+      title: '库存四桶', width: 185,
+      render: (_, r) => (
+        <div style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+          <div>
+            <span style={{ color: '#8c8c8c', fontSize: 12 }}>可用 </span>
+            <b style={{ color: (r.totalAvailableStock || 0) > 0 ? '#1677ff' : '#ff4d4f' }}>{r.totalAvailableStock || 0}</b>
+          </div>
+          <div style={{ fontSize: 12, color: '#8c8c8c', marginTop: 2 }}>
+            锁 {r.totalLockedStock || 0} · 售 {r.totalSoldStock || 0} · 损 <span style={{ color: (r.totalLostStock || 0) > 0 ? '#fa8c16' : '#8c8c8c' }}>{r.totalLostStock || 0}</span>
+          </div>
+        </div>
+      )
+    },
+    {
+      title: '状态', dataIndex: 'spuStatus', width: 96, align: 'center',
+      render: v => (
+        <Badge
+          status={v === 'ENABLED' ? 'success' : 'default'}
+          text={<span style={{ whiteSpace: 'nowrap' }}>{v === 'ENABLED' ? '已上架' : '已下架'}</span>}
+        />
+      )
+    },
+    {
+      title: '操作', width: 140, align: 'center', fixed: 'right',
+      render: (_, r) => (
+        <Space size={6}>
           <Button size="small" onClick={() => openEditSpu(r.spuId)}>编辑</Button>
           <Button size="small" danger={r.spuStatus === 'ENABLED'} onClick={() => toggleSpuStatus(r)}>
             {r.spuStatus === 'ENABLED' ? '下架' : '上架'}
@@ -300,32 +348,38 @@ export default function AdminProducts() {
   ]
 
   const productCols = [
-    { title: 'SKU ID', dataIndex: 'id', width: 80 },
     {
-      title: '商品 / 规格', dataIndex: 'title', render: (text, r) => (
+      title: 'SKU ID', dataIndex: 'id', width: 84, align: 'center',
+      render: v => <span style={{ fontVariantNumeric: 'tabular-nums', color: '#595959' }}>#{v}</span>
+    },
+    {
+      title: '商品 / 规格', dataIndex: 'title', width: 280, render: (text, r) => (
         <div>
-          <a onClick={() => openDetail(r)}>{text}</a>
-          {r.specText && <Tag color="blue" style={{ marginLeft: 8 }}>{r.specText}</Tag>}
-          {r.skuCode && <div style={{ fontSize: 12, color: '#8c8c8c' }}>SKU: {r.skuCode} (SPU #{r.spuId || '-'})</div>}
+          <a style={{ fontWeight: 600 }} onClick={() => openDetail(r)}>{text}</a>
+          {r.specText && <Tag color="processing" style={{ marginLeft: 8 }}>{r.specText}</Tag>}
+          {r.skuCode && <div style={{ fontSize: 12, color: '#8c8c8c', marginTop: 2 }}>SKU: {r.skuCode} · SPU #{r.spuId || '-'}</div>}
         </div>
       )
     },
-    { title: '价格(分)', dataIndex: 'price', width: 90 },
-    { title: '可用库存', dataIndex: 'stock', width: 85 },
-    { title: '锁定库存', dataIndex: 'lockedStock', width: 85 },
-    { title: '已售库存', dataIndex: 'soldStock', width: 85 },
-    { title: '丢失库存', dataIndex: 'lostStock', width: 85, render: v => <Tag color={v > 0 ? 'orange' : 'default'}>{v || 0}</Tag> },
     {
-      title: 'SKU状态', dataIndex: 'productStatus', width: 120,
+      title: '售价', dataIndex: 'price', width: 110, align: 'right',
+      render: v => <span style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>¥{((v || 0) / 100).toFixed(2)}</span>
+    },
+    { title: '可用', dataIndex: 'stock', width: 76, align: 'right', render: v => <b style={{ fontVariantNumeric: 'tabular-nums', color: (v || 0) > 0 ? '#1677ff' : '#ff4d4f' }}>{v || 0}</b> },
+    { title: '锁定', dataIndex: 'lockedStock', width: 76, align: 'right', render: v => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{v || 0}</span> },
+    { title: '已售', dataIndex: 'soldStock', width: 76, align: 'right', render: v => <span style={{ fontVariantNumeric: 'tabular-nums' }}>{v || 0}</span> },
+    { title: '丢失', dataIndex: 'lostStock', width: 76, align: 'right', render: v => <Tag color={v > 0 ? 'orange' : 'default'} style={{ margin: 0 }}>{v || 0}</Tag> },
+    {
+      title: '状态', dataIndex: 'productStatus', width: 112, align: 'center',
       render: (v, r) => (
-        <Space direction="vertical" size={2}>
-          <Tag color={PRODUCT_STATUS_COLOR[v] || 'default'}>{v}</Tag>
-          {r.spuStatus === 'DISABLED' && <Tag color="red" style={{ fontSize: 11 }}>所属SPU已下架</Tag>}
+        <Space direction="vertical" size={2} align="center">
+          <Badge status={v === 'ENABLED' ? 'success' : 'default'} text={v === 'ENABLED' ? '已上架' : '已下架'} />
+          {r.spuStatus === 'DISABLED' && <Tag color="red" style={{ fontSize: 11, margin: 0 }}>所属SPU已下架</Tag>}
         </Space>
       )
     },
-    { title: '库存调整', width: 210, render: (_, r) => <Space><InputNumber value={stockDelta[r.id]} placeholder="±数量" onChange={v2 => setStockDelta(s => ({ ...s, [r.id]: v2 }))} style={{ width: 100 }} /><Button type="primary" onClick={() => adjustStock(r, stockDelta[r.id])}>调整</Button></Space> },
-    { title: '上下架', width: 90, render: (_, r) => <Button onClick={() => setStatus(r, r.productStatus === 'ENABLED' ? 'DISABLED' : 'ENABLED')}>{r.productStatus === 'ENABLED' ? '下架' : '上架'}</Button> }
+    { title: '库存调整', width: 190, render: (_, r) => <Space size={6}><InputNumber size="small" value={stockDelta[r.id]} placeholder="±数量" onChange={v2 => setStockDelta(s => ({ ...s, [r.id]: v2 }))} style={{ width: 92 }} /><Button size="small" type="primary" onClick={() => adjustStock(r, stockDelta[r.id])}>调整</Button></Space> },
+    { title: '操作', width: 88, align: 'center', fixed: 'right', render: (_, r) => <Button size="small" danger={r.productStatus === 'ENABLED'} onClick={() => setStatus(r, r.productStatus === 'ENABLED' ? 'DISABLED' : 'ENABLED')}>{r.productStatus === 'ENABLED' ? '下架' : '上架'}</Button> }
   ]
 
   const BIZ_TYPE_LABEL = {
@@ -355,26 +409,40 @@ export default function AdminProducts() {
           label: 'SPU 商品与属性规格',
           children: (
             <div>
-              <Space style={{ marginBottom: 16 }}>
-                <Input.Search
-                  placeholder="搜索 SPU 标题 / 编码 / 品牌 / 分类"
-                  value={spuKeyword}
-                  onChange={e => setSpuKeyword(e.target.value)}
-                  onSearch={v => loadSpus(1, spuSize, v)}
-                  style={{ width: 280 }}
-                  allowClear
-                />
-                <Button type="primary" onClick={openCreateSpu}>新建 SPU 商品</Button>
-              </Space>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+                <Space wrap size={12}>
+                  <Input.Search
+                    placeholder="搜索 SPU 标题 / 编码 / 品牌 / 分类"
+                    value={spuKeyword}
+                    onChange={e => setSpuKeyword(e.target.value)}
+                    onSearch={v => loadSpus(1, spuSize, v)}
+                    style={{ width: 300 }}
+                    allowClear
+                  />
+                  <Segmented
+                    value={spuModeFilter}
+                    onChange={setSpuModeFilter}
+                    options={[
+                      { label: '全部规格', value: 'ALL' },
+                      { label: '多规格', value: 'MULTI' },
+                      { label: '单规格', value: 'SINGLE' }
+                    ]}
+                  />
+                  <Button onClick={() => loadSpus(spuPage, spuSize, spuKeyword)}>刷新</Button>
+                </Space>
+                <Button type="primary" onClick={openCreateSpu}>+ 新建 SPU 商品</Button>
+              </div>
               <Table
                 rowKey="spuId"
-                dataSource={spus}
+                size="middle"
+                dataSource={visibleSpus}
                 columns={spuCols}
                 loading={spuLoading}
+                scroll={{ x: 1160 }}
                 pagination={{
                   current: spuPage,
                   pageSize: spuSize,
-                  total: spuTotal,
+                  total: spuModeFilter === 'ALL' ? spuTotal : visibleSpus.length,
                   showSizeChanger: true,
                   showTotal: t => `共 ${t} 条`,
                   onChange: (p2, s2) => loadSpus(p2, s2, spuKeyword)
@@ -388,8 +456,15 @@ export default function AdminProducts() {
           label: 'SKU 四桶库存',
           children: (
             <div>
-              <Button type="primary" style={{ marginBottom: 16 }} onClick={() => setPcVisible(true)}>快捷新增单规格商品</Button>
-              <Table rowKey="id" dataSource={products} columns={productCols} loading={productLoading}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+                <Typography.Text type="secondary">共 {productTotal} 个 SKU，支持单条库存增减与上下架</Typography.Text>
+                <Space>
+                  <Button onClick={() => loadProducts(productPage, productSize)}>刷新</Button>
+                  <Button type="primary" onClick={() => setPcVisible(true)}>+ 快捷新增单规格商品</Button>
+                </Space>
+              </div>
+              <Table rowKey="id" size="middle" dataSource={products} columns={productCols} loading={productLoading}
+                scroll={{ x: 1160 }}
                 pagination={{
                   current: productPage,
                   pageSize: productSize,

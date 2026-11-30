@@ -32,7 +32,7 @@ public interface SagaHistoryMapper {
     @Delete("<script>"
         + "DELETE FROM seata_state_machine_inst WHERE id IN "
         + "<foreach collection='ids' item='id' open='(' separator=',' close=')'>#{id}</foreach> "
-        + "AND status = 'SU' AND compensation_status IS NULL AND is_running = 0 AND gmt_end < #{cutoff}"
+        + "AND status = 'SU' AND compensation_status IS NULL AND is_running = 0 AND gmt_end &lt; #{cutoff}"
         + "</script>")
     int deleteMachineInstancesTerminalBefore(@Param("cutoff") Date cutoff, @Param("ids") List<String> ids);
 }
