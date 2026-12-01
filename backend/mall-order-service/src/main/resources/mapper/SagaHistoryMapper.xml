@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cc.ivera.order.infrastructure.persistence.mapper.SagaHistoryMapper">
+
+  <select id="findCleanableInstanceIds" resultType="java.lang.String">
+    select id
+    from seata_state_machine_inst
+    where status = 'SU'
+      and compensation_status is null
+      and is_running = 0
+      and parent_id is null
+      and gmt_end &lt; #{cutoff}
+      and not exists (select 1 from seata_state_machine_inst c where c.parent_id = seata_state_machine_inst.id)
+    order by gmt_end asc, id asc
+    limit #{limit}
+  </select>
+
+  <delete id="deleteStateInstancesByMachineInstIds">
+    delete from seata_state_inst where machine_inst_id in
+    <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+  </delete>
+
+  <delete id="deleteMachineInstancesTerminalBefore">
+    delete from seata_state_machine_inst where id in
+    <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+      and status = 'SU'
+      and compensation_status is null
+      and is_running = 0
+      and gmt_end &lt; #{cutoff}
+  </delete>
+
+</mapper>
