@@ -10,8 +10,8 @@
 - `user-ui/`：React 18 + Vite 5 + Ant Design 5，用户商城，开发端口 `3000`。
 - `admin-ui/`：React 18 + Vite 5 + Ant Design 5 + SheetJS + Luckysheet，管理后台，开发端口 `3002`。
 - 后端对外入口：`backend/mall-gateway` 占用 `8080`（Spring Cloud Gateway，路由 + CORS）；`mall-user-bff` 默认 `8081`，`mall-admin-bff` 默认 `8082`，`mall-user-service` 默认 `8083`、`mall-cart-service` 默认 `8089`、`mall-product-service` 默认 `8084`、`mall-order-service` 默认 `8085`、`mall-payment-service` 默认 `8086`、`mall-refund-service` 默认 `8087`、`mall-bill-service` 默认 `8088`，后七者仅供服务间调用与本地排障。两个前端仍通过 CORS 访问 `http://localhost:8080`，当前无 Vite 代理。
-- 网关分流：退款申请/通知/查询与订单取消（`/api/refund-applies/**`、`/api/refund-info/**`、`/api/wx-pay/refunds`、`/api/wx-pay/refunds/**`、`/api/wx-pay/query-refund/**`、`/api/ali-pay/trade/refund`、`/api/ali-pay/trade/refund/**`、`/api/ali-pay/trade/fastpay/refund/**`、`/api/admin/refund/**`、`/api/order/*/cancel`）→ `mall-refund-service` 且必须排在 admin/order/payment 路由之前；`/api/admin/order/**` → `mall-order-service` 且必须排在 `/api/admin/**` 之前；`/api/reconciliation/**` → `mall-bill-service` 且必须排在 `/api/admin/**` 之前；`/api/admin/**` → `mall-admin-bff`；`/api/wx-pay/**`、`/api/wx-pay-v2/**`、`/api/ali-pay/**`、`/api/payment-*/**` → `mall-payment-service`；`/api/checkout/**`、`/api/order-info/**`、`/api/order/**` → `mall-order-service`；其余 `/api/**` → `mall-user-bff`；`/internal/**` 不经过网关，仅供服务间调用。Controller 归各自 BFF 或领域服务；`mall-core` 只保留两个 BFF 使用的用户/商品/购物车/支付远程适配器与共享配置，用户领域实现独立在 `mall-user-service`，购物车领域实现独立在 `mall-cart-service`，商品与库存领域实现独立在 `mall-product-service`，订单与物流领域实现独立在 `mall-order-service`，支付领域实现独立在 `mall-payment-service`，退款领域实现独立在 `mall-refund-service`，账单核对领域实现独立在 `mall-bill-service`。用户表和 Redis 用户会话只由用户服务写入，购物车表（`t_cart_item`）只由购物车服务写入，商品/库存表只由商品服务写入，订单/明细/物流表（`t_order_info`、`t_order_item`、`t_order_shipment`）与 `t_order_request` 只由订单服务写入，`seata_state_machine_def`、`seata_state_machine_inst`、`seata_state_inst` 由订单服务内嵌的 Seata 状态机引擎读写，成功终态历史实例由 `mall-order-service` 的 `SagaHistoryCleanupScheduler`（默认关闭）分批清理，支付/成交/支付配置表只由支付服务写入，退款表（`t_refund_info`、`t_refund_item`、`t_refund_order`）只由退款服务写入，账单表（`t_bill_import`、`t_bill_record`、`t_bill_reconcile_discrepancy`）只由账单服务写入，BFF 不持有独立写权限。
-- 后台任务（`@Scheduled` / `@RabbitListener` / Outbox 扫描）按领域归属执行：订单关单消费、支付事件消费、超时关单扫描、物流模拟、送达超时自动确认收货与下单幂等记录清理在 `mall-order-service`，并中继 `ORDER_CLOSE`、`PAYMENT_LATE_ARRIVED`；退款冲正消费、退款状态同步消费与 `RefundStatusSyncScheduler` 在 `mall-refund-service`，并中继 `REFUND_SYNC`；支付事件由 `mall-payment-service` 中继 `PAYMENT_SUCCEEDED`、`DUPLICATE_PAYMENT_DETECTED`；`mall-user-bff` 不再执行 Outbox 中继。`mall-order-service` 与 `mall-refund-service` 开启 `@EnableScheduling` / `@EnableRabbit`，`mall-payment-service` 只开启 `@EnableScheduling`；`mall-admin-bff` 与 `mall-bill-service` 都不开启 `@EnableScheduling` / `@EnableRabbit`；`mall-payment-service` 与 `mall-bill-service` 配置 `spring.rabbitmq.listener.simple.auto-startup=false`，`mall-bill-service` 配置 `local-message.relay-enabled=false`；两个 BFF 为无状态进程（不依赖 `mall-infra`，不引入 MyBatis-Plus/Redisson/RabbitMQ/DM8 驱动，也不做 Outbox 中继），各域服务用 `local-message.relay-biz-types` 限定扫描范围。`mall-user-service`、`mall-cart-service`、`mall-product-service`、`mall-order-service`、`mall-payment-service`、`mall-refund-service`、`mall-bill-service` 不导入 `application-core.yml`。
+- 网关分流：退款申请/查询与订单取消（`/api/refund-applies/**`、`/api/refund-info/**`、`/api/wx-pay/refunds`、`/api/wx-pay/refunds/*/*`、`/api/wx-pay/query-refund/**`、`/api/ali-pay/trade/refund`、`/api/ali-pay/trade/refund/**`、`/api/ali-pay/trade/fastpay/refund/**`、`/api/admin/refund/**`、`/api/order/*/cancel`）→ `mall-refund-service` 且必须排在 admin/order/payment 路由之前；全部渠道支付与退款 Webhook（`/api/stripe-pay/refund/webhook`、`/api/paypal-pay/refund/webhook`、`/api/yungouos-pay/refund/notify`、`/api/wx-pay/refunds/notify`）→ `mall-payment-service`，由支付服务验签解析后写 Outbox 发布 `REFUND_CHANNEL_NOTIFIED`；`/api/admin/order/**` → `mall-order-service` 且必须排在 `/api/admin/**` 之前；`/api/reconciliation/**` → `mall-bill-service` 且必须排在 `/api/admin/**` 之前；`/api/admin/**` → `mall-admin-bff`；`/api/wx-pay/**`、`/api/wx-pay-v2/**`、`/api/ali-pay/**`、`/api/payment-*/**` → `mall-payment-service`；`/api/checkout/**`、`/api/order-info/**`、`/api/order/**` → `mall-order-service`；其余 `/api/**` → `mall-user-bff`；`/internal/**` 不经过网关，仅供服务间调用。Controller 归各自 BFF 或领域服务；`mall-core` 只保留两个 BFF 使用的用户/商品/购物车/支付远程适配器与共享配置，用户领域实现独立在 `mall-user-service`，购物车领域实现独立在 `mall-cart-service`，商品与库存领域实现独立在 `mall-product-service`，订单与物流领域实现独立在 `mall-order-service`，支付领域实现独立在 `mall-payment-service`，退款领域实现独立在 `mall-refund-service`，账单核对领域实现独立在 `mall-bill-service`。用户表和 Redis 用户会话只由用户服务写入，购物车表（`t_cart_item`）只由购物车服务写入，商品/库存表只由商品服务写入，订单/明细/物流表（`t_order_info`、`t_order_item`、`t_order_shipment`）与 `t_order_request` 只由订单服务写入，`seata_state_machine_def`、`seata_state_machine_inst`、`seata_state_inst` 由订单服务内嵌的 Seata 状态机引擎读写，成功终态历史实例由 `mall-order-service` 的 `SagaHistoryCleanupScheduler`（默认关闭）分批清理，支付/成交/支付配置表只由支付服务写入，退款表（`t_refund_info`、`t_refund_item`、`t_refund_order`）只由退款服务写入，账单表（`t_bill_import`、`t_bill_record`、`t_bill_reconcile_discrepancy`）只由账单服务写入，BFF 不持有独立写权限。
+- 后台任务（`@Scheduled` / `@RabbitListener` / Outbox 扫描）按领域归属执行：订单关单消费、支付事件消费、超时关单扫描、物流模拟、送达超时自动确认收货与下单幂等记录清理在 `mall-order-service`，并中继 `ORDER_CLOSE`、`PAYMENT_LATE_ARRIVED`；退款冲正消费、退款状态同步消费、渠道退款通知消费（`REFUND_CHANNEL_NOTIFIED`）与 `RefundStatusSyncScheduler` 在 `mall-refund-service`，并中继 `REFUND_SYNC`；支付事件与渠道退款通知由 `mall-payment-service` 中继 `PAYMENT_SUCCEEDED`、`DUPLICATE_PAYMENT_DETECTED`、`REFUND_CHANNEL_NOTIFIED`；`mall-user-bff` 不再执行 Outbox 中继。`mall-order-service` 与 `mall-refund-service` 开启 `@EnableScheduling` / `@EnableRabbit`，`mall-payment-service` 只开启 `@EnableScheduling`；`mall-admin-bff` 不开启 `@EnableScheduling` / `@EnableRabbit`；`mall-bill-service` 主类同样不开启，仅其 T+1 自动对账调度器 `DailyAutoReconcileScheduler` 在 `mall.reconcile.auto-pull.enabled=true` 时由该类自身 `@EnableScheduling` 条件开启（默认关闭），且不开启 `@EnableRabbit`；`mall-payment-service` 与 `mall-bill-service` 配置 `spring.rabbitmq.listener.simple.auto-startup=false`，`mall-bill-service` 配置 `local-message.relay-enabled=false`；两个 BFF 为无状态进程（不依赖 `mall-infra`，不引入 MyBatis-Plus/Redisson/RabbitMQ/DM8 驱动，也不做 Outbox 中继），各域服务用 `local-message.relay-biz-types` 限定扫描范围。`mall-user-service`、`mall-cart-service`、`mall-product-service`、`mall-order-service`、`mall-payment-service`、`mall-refund-service`、`mall-bill-service` 不导入 `application-core.yml`。
 - 后端按 8 个限界上下文组织：`shared`、`product`、`order`、`payment`、`refund`、`user`、`cart`、`bill`；P3–P7 阶段用户服务、商品服务、订单服务、支付服务、退款服务、账单服务与其他进程仍同库同 schema。
 - 每个业务上下文遵循四层结构：`interfaces / application / domain / infrastructure`。
 - 服务治理：所有可运行进程通过 Nacos 注册服务并从配置中心导入 `<应用名>.yaml`（`spring.config.import: optional:nacos:...`）；内部调用统一使用 Spring Cloud OpenFeign（`cc.ivera.infra.feign.InternalFeignConfiguration` 解包 `R` 信封），网关路由目标统一为 `lb://mall-xxx-service`。`NACOS_ENABLED=false` 时注册与配置导入关闭，此时必须用 `USER_SERVICE_BASE_URL` 等 base-url 与 `MALL_*_URI` 直连。微信/支付宝渠道客户端保持独立 SDK/HTTP 客户端，不得改成 Feign。
@@ -117,7 +117,8 @@ WHERE available_stock >= qty
 - 用户端前置计算仅用于体验，不得取代后端最终核算。
 - 最后一件商品允许按服务端规则处理金额尾差。
 - `order_item.restocked_qty` 的累加守卫属于退款调用方：退款受理时先调用 `OrderRefundQuotaApi.addRestockedQty` 做 CAS 守卫，再调用商品服务的回补/核销接口；商品服务不得反向读取订单表判断可回补上限。
-- 渠道退款唯一入口是 `cc.ivera.api.payment.PaymentChannelRefundApi`；`payment` 上下文不得引用退款仓储、`RefundInfoService` 或写 `t_refund_*`，退款成功/处理中/失败由退款域回写。
+- 渠道退款发起/查询唯一入口是 `cc.ivera.api.payment.PaymentChannelRefundApi`（只保留退款发起、查询与状态同步，不承载 Webhook 验签）；`payment` 上下文不得引用退款仓储、`RefundInfoService` 或写 `t_refund_*`，退款成功/处理中/失败由退款域回写。
+- 全部渠道支付与退款 Webhook 由 `mall-payment-service` 统一收口验签；退款回调解析后写 Outbox 发布 `REFUND_CHANNEL_NOTIFIED`，由 `mall-refund-service` 消费在锁 + CAS 内幂等推进 `t_refund_*`，支付服务自身不写退款表。
 - 发起渠道退款必须与退款状态推进处于同一把分布式锁内，禁止“事务提交后已释放锁再调渠道”，避免同一退款单被并发重复提交渠道。
 
 ### 5.5 账账核对不变量
@@ -206,12 +207,14 @@ Delay Queue
 payment.event.exchange
   ├─ payment.succeeded → payment.succeeded.order.queue
   ├─ payment.duplicate → payment.duplicate.refund.queue
-  └─ payment.late      → payment.late.refund.queue
+  ├─ payment.late      → payment.late.refund.queue
+  └─ payment.refund.notified → payment.refund.notified.refund.queue
         ↓ 重试耗尽（x-dead-letter-exchange=payment.event.failure.exchange）
   payment.event.failure.exchange
         ├─ payment.succeeded.failure.queue
         ├─ payment.duplicate.failure.queue
         ├─ payment.late.failure.queue
+        ├─ payment.refund.notified.failure.queue
         └─ payment.event.parking.queue
 ```
 
@@ -221,7 +224,9 @@ payment.event.exchange
 - `Parking Lot Queue`：人工长期隔离 poison message，不配置自动 Consumer，不形成自动循环。
 - `TimeoutOrderCloseScheduler` / `RefundStatusSyncScheduler`：DB 驱动的最终一致性兜底，与 Failure Queue 并行存在；订单扫描周期由 `payment.order.timeout-scan-ms` 控制，退款扫描周期由 `payment.refund.status-sync-scan-ms` 独立控制。单笔失败只能记录日志并等待后续收敛，不得中断同批次其它记录。
 - `t_local_message`：Transactional Outbox，负责“业务事务落库后可靠投递”，不是消费失败队列的替代品。
-- 后台任务与 MQ 消费者按领域归属运行：订单关单、支付事件消费、超时扫描、物流模拟、送达超时自动确认收货、下单幂等记录清理与 Saga 成功终态历史实例清理在 `mall-order-service`（并中继 `ORDER_CLOSE`、`PAYMENT_LATE_ARRIVED`），退款冲正、退款状态同步消费与退款扫描在 `mall-refund-service`（并中继 `REFUND_SYNC`），支付事件由 `mall-payment-service` 中继（`PAYMENT_SUCCEEDED`、`DUPLICATE_PAYMENT_DETECTED`）；下单 Saga 由 Seata 状态机同步驱动，不是定时任务。Outbox 中继按领域拆分：`LocalMessageSendJob` 在各域服务内只扫描 `local-message.relay-biz-types` 指定的 biz_type，锁键按应用名隔离（`scheduler:local-message-send:{spring.application.name}`），禁止多进程共用单键，否则其它域消息会长期得不到投递；`mall-bill-service` 配置 `local-message.relay-enabled=false`，两个 BFF 不依赖 `mall-infra`、不连接 MQ 与数据库。`mall-payment-service` 只声明支付事件拓扑、不消费队列，但按领域发布并中继自己产生的支付事件。
+- 后台任务与 MQ 消费者按领域归属运行：订单关单、支付事件消费、超时扫描、物流模拟、送达超时自动确认收货、下单幂等记录清理与 Saga 成功终态历史实例清理在 `mall-order-service`（并中继 `ORDER_CLOSE`、`PAYMENT_LATE_ARRIVED`），退款冲正、退款状态同步消费与退款扫描在 `mall-refund-service`（并中继 `REFUND_SYNC`），支付事件由 `mall-payment-service` 中继（`PAYMENT_SUCCEEDED`、`DUPLICATE_PAYMENT_DETECTED`）；下单 Saga 由 Seata 状态机同步驱动，不是定时任务。Outbox 中继按领域拆分：`LocalMessageSendJob` 在各域服务内只扫描 `local-message.relay-biz-types` 指定的 biz_type，锁键按应用名隔离（`scheduler:local-message-send:{spring.application.name}`），禁止多进程共用单键，否则其它域消息会长期得不到投递；`mall-bill-service` 配置 `local-message.relay-enabled=false`，主类不开启 `@EnableScheduling` / `@EnableRabbit`，仅当 `mall.reconcile.auto-pull.enabled=true` 时由 `DailyAutoReconcileScheduler` 自身的 `@EnableScheduling` 条件启用 T+1 自动对账（默认关闭）；两个 BFF 不依赖 `mall-infra`、不连接 MQ 与数据库。`mall-payment-service` 只声明支付事件拓扑、不消费队列，但按领域发布并中继自己产生的支付事件。
+
+秒杀异步建单使用独立拓扑：`seckill.order.exchange` → `seckill.order.create.queue`（`mall-order-service` 的 `SeckillOrderCreateConsumer`），重试耗尽进入 `seckill.order.failure.exchange` 下的 `seckill.order.create.failure.queue` 与 `seckill.order.parking.queue`。入口仅在 Redis Lua 预扣成功后投递，消费者以 `requestId` 幂等；`seckill.async-order.enabled=false` 回退同步建单。
 
 修改已有 RabbitMQ Queue arguments（TTL、DLX 等）时必须注意 RabbitMQ 参数不可原地修改；需要在运维文档中给出删旧队列再重声明的迁移步骤。
 
@@ -284,6 +289,28 @@ npm run build
 
 实现、测试、文档不一致，视为未完成。
 
+### 9.1 规格、计划与交接文档
+
+目录结构：
+
+```text
+spec/superpowers/
+├── plan/<feature>/plan.md        # 实施计划
+├── spec/<feature>/spec.md        # 规格说明
+├── tasks/<feature>/tasks.md      # 任务清单
+└── review/<feature>/review.md    # 评审记录
+```
+
+- 实施计划（plan）统一存放到 `spec/superpowers/plan/<feature>/plan.md`。
+- 规格说明（spec）统一存放到 `spec/superpowers/spec/<feature>/spec.md`。
+- 任务清单（tasks）统一存放到 `spec/superpowers/tasks/<feature>/tasks.md`。
+- 评审记录（review）统一存放到 `spec/superpowers/review/<feature>/review.md`。
+- `<feature>` 使用小写短横线命名，四个目录下同名；禁止在仓库其他位置散落 spec/plan/tasks/review。
+- 每次项目修改完成后，必须编写或更新：
+  - `HANDOFF.md`：本次改动交接说明（改了什么、为什么、关键文件、验证方式、回滚点）。
+  - `ISSUE.md`：遗留问题、已知风险与待办。
+- 每次开工前，必须先读取 `HANDOFF.md`、`OPTIMIZE.md`、`ISSUE.md`，再开始任何改动。
+
 ## 10. 修改风格
 
 - 只改与任务直接相关的代码，不顺手大范围格式化或重构。
@@ -304,4 +331,6 @@ npm run build
 - [ ] `mvn clean test`（编译）通过。
 - [ ] 需要时 `user-ui` / `admin-ui` 构建通过。
 - [ ] `README.md` / 运维文档与代码一致。
+- [ ] 实施计划与规格已归档到 `spec/superpowers/plan/`、`spec/superpowers/spec/`。
+- [ ] 已更新 `HANDOFF.md` 与 `ISSUE.md`。
 - [ ] 没有无关代码、无关格式化或隐式行为变化。

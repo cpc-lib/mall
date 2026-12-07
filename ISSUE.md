@@ -1,0 +1,43 @@
+# ISSUE
+
+> 遗留问题、已知风险与待办。开工前请先读本文件、`HANDOFF.md`、`OPTIMIZE.md`。已解决问题请标注并保留记录。
+
+## 待处理
+
+- [x] **order-service 本地启动受 Seata 注册地址阻塞**：已解决。Seata 通过 Nacos 注册容器 IP `172.19.0.6:8091`，客户端 Netty RM 注册 30s 超时；改用 file registry 直连宿主机映射端口：启动参数 `--seata.registry.type=file --seata.service.grouplist.default=127.0.0.1:8091`。`docker-compose.yml` 保持原样（`SEATA_IP`/entrypoint 尝试无效，已回退）。
+- [x] **管理员明文密码缺失**：已确认 `admin / Admin@123456`（DB 中 hash/salt 与 `schema.sql` 种子一致，且已登录验证）；`e2e-smoke.ps1 -AdminPassword 'Admin@123456'` 可跑管理端链路。
+
+- [ ] **秒杀异步链路端到端未验证**：`seckill.order.create.queue` 拓扑与 `SeckillOrderCreateConsumer` 已实现并有单测，但需在真实 RabbitMQ/Redis/DM8 环境验证「预扣 → 投递 → 异步建单 → 结果轮询」与失败回补。
+- [ ] **CATEGORY 券依赖 SPU 品类完整**：结算按 spuId 批量取 `ProductSpu.categoryName`，品类为空时该券不命中；需运营保证品类维护，且每次用券多一次批量远程调用。
+- [ ] **e2e 冒烟不进 CI**：`e2e-smoke.ps1` 已覆盖交易闭环（需用户 Token/商品/渠道凭据），CI 无 DM8 与服务，仍为本地手动执行。
+- [ ] **外部真实渠道回调未验证**：退款 Webhook 链路已于 2026-12-07 用本地生成的 Stripe 合法签名完成端到端验证（见已解决）；PayPal（官方验签 API）、微信（需商户私钥 + 平台证书）、YunGouOS（需商户号 + 密钥）仍缺真实凭据，接入真实商户后需补验各渠道原始报文。
+- [ ] **第 15 步渠道拉单对账需真实凭据**：`/api/reconciliation/bill/pull` 真实访问 Stripe/PayPal/支付宝/微信 API，需在 `t_payment_channel` 配置真实渠道密钥（如 sk_test）与外网。当前凭据为空，用户确认保持 SKIP；如需启用，填入真实凭据后用 `-ReconcileChannel STRIPE -ReconcileDate yyyy-MM-dd` 验证。
+
+## 已解决
+
+- [x] **Nacos 二次语义核对（2026-12-07）**：11/11 配置仍与仓库备份一致且仅 public 命名空间。语义比对发现 product `stock.import.storage` 在 Nacos 为 `minio`，而本地默认与运行参数均为 `local` 且 MinIO 不可达；已统一为 `${STOCK_IMPORT_STORAGE:local}` 并回读确认，消除重启丢失 CLI 覆盖后库存导入失败的隐患。`order.saga.recovery-*` 为无代码引用的无效残留，保留不动。
+
+- [x] **退款 Webhook 签名回调链路端到端验证（2026-12-07）**：基础设施恢复后，以临时本地测试密钥构造 Stripe `Stripe-Signature`（HMAC-SHA256 + 时间戳）经网关 `POST /api/stripe-pay/refund/webhook`：合法签名 `200 {"received":true}`，篡改签名 `400`。链路证据：payment 日志写入 Outbox（state=SUCCESS）→ `t_local_message` `REFUND_CHANNEL_NOTIFIED` 变 `SENT` → `payment.refund.notified.refund.queue` 消费 → `t_consumer_dedupe` 记录 `STRIPE:evt_sigtest_20261207_001` → `t_refund_info` 与 `t_refund_order` 均推进到 `SUCCESS`（`refund_id=re_sigtest_001`、`success_time` 落库）。验证后已删除测试退款单/Outbox/去重记录，并将 `t_payment_channel.stripe_webhook_secret` 还原为 NULL、重载支付配置缓存；未改业务代码。
+
+- [x] **Nacos 全量 11 份配置复核（2026-12-07）**：public 命名空间 10 个服务 YAML 与 `SEATA_GROUP/seataServer.properties` 均与仓库清单一一对应。修复 gateway 旧 `/api/wx-pay/refunds/**` 通配路由及缺失的下游超时，并修正备份中过旧的监控暴露项；已发布、回读并单独重启 gateway。最终 11/11 配置一致，gateway health/metrics/prometheus 均为 200，公开路由冒烟通过；其余服务与 Seata 配置无漂移。
+
+- [x] **Nacos order/user/cart/product/bill/两个 BFF 配置对齐（2026-12-07）**：七份实际值已逐份与仓库备份比对、发布并回读一致；修复 order 旧 `relay-enabled=false` 与缺失的 `relay-biz-types`，补回 DM8 `socketTimeout=60000` 等漂移项，并移除两个 BFF 的旧持久层/Redis/MQ 覆盖。七进程随后已完成重启，均重新加载 Nacos 且健康检查为 UP；订单 Seata TM/RM 注册成功，网关现行公开接口冒烟通过。`mvn -B -ntp test` 全量通过。
+
+- [x] **Nacos gateway/payment/refund 配置对齐（2026-12-07）**：gateway 补齐 coupons/seckill/Webhook 路由；payment/refund 修正旧架构错误值（`relay-enabled` 由 false 改 true，补 `topology-enabled` 与 `relay-biz-types`），三者（Nacos/本地 application.yml/仓库备份）一致。消除了重启后加载旧值导致 Outbox 中继失效的隐患。
+
+- [x] **领券/秒杀接口 404 与缺表（2026-12-07）**：旧库补建 `t_coupon_template`/`t_user_coupon`/`t_seckill_activity`/`t_seckill_order` 并补种券模板 `WELCOME10`/`FLASH85`；Nacos `mall-gateway.yaml` 补齐 coupons/seckill（用户+管理端）与 stripe/paypal/yungouos Webhook 路由并发布，仓库备份已对齐。e2e 第 8 步领券 PASS，`/api/seckill/activities` code=0。
+
+- [x] **旧库结构与 `schema.sql` 漂移（已修部分）**：补建 `t_sales_daily_stat`/`t_product_sales_daily_stat`，`t_order_info` 补 `user_coupon_id`/`discount_amount`；修复 `SalesDailyStatMapper.xml` 误用 `i.total_amount`（应为 `i.original_total_amount`）。其余表未逐张比对，再遇“无效的列名”按同法补齐。
+
+- [x] **AGENTS.md bill-service `@EnableScheduling` 表述统一**：主类不开启；T+1 自动对账 `DailyAutoReconcileScheduler` 仅在 `mall.reconcile.auto-pull.enabled=true` 时由该类自身条件开启（默认关闭），同步修正 §1 项目基线与 §6 两处表述。
+
+- [x] **OPTIMIZE 第 1/4/8/10 项缺口落地（2026-12-05）**：秒杀 Redis Lua 预扣 + MQ 异步建单（含结果轮询与开关回退）、`t_bill_record` 增加 `currency`/`exchange_rate`、优惠券新增 `CATEGORY` 范围（含结算侧品类数据链路）、`e2e-smoke.ps1` 扩展交易闭环。`mvn clean test` 全绿，`user-ui` 逻辑测试与构建通过。
+- [x] **规格目录统一**：plan/spec/tasks/review 已分别归入 `spec/superpowers/{plan,spec,tasks,review}/<feature>/`；含 `.trae/documents` 下 7 个特性与 3 份根级计划；旧 `specs/`、`.trae/specs/`、`.trae/documents/` 已清理，文档内相对链接已修正。
+- [x] Stripe 钱包渠道（Google Pay / Apple Pay）账单取数错误：walletType 原取自 `payment_method_options.card.wallet`（请求选项），已改为 `payment_method_details.card.wallet.type`；退款补 `expand[]=payment_intent`。
+- [x] 退款 Webhook 收口后 refund-service 的微信 SDK 依赖已移除（`wechatpay-apache-httpclient`）。
+
+## 已知约定（避免踩坑）
+
+- mvn 默认走 JDK 8，所有 Maven 命令需显式 `JAVA_HOME=D:\develop\java\jdk21.0.11_10`。
+- PowerShell 5 不支持 `&&`/`||`，用 `;`；`-Dtest=A,B` 需加引号。
+- 网关退款回调与退款申请共享 `/api/wx-pay/refunds` 前缀，路由必须精确到 `/notify` 单段与 `*/*` 两段，不可整体移动。

@@ -65,10 +65,12 @@ Consumer reliability (Spring AMQP listener, applies to all `@RabbitListener` con
 - Process ownership: order-close consumers, payment-event consumers, order `@Scheduled` jobs (timeout scan, logistics
   mock, auto receipt, order-request cleanup) and the order MQ topology run only in `mall-order-service`, which also relays
   its own outbox messages (`ORDER_CLOSE`, `PAYMENT_LATE_ARRIVED`). Refund reversal consumers
-  (`payment.duplicate.refund.queue`, `payment.late.refund.queue`), `RefundStatusSyncConsumer` and
+  (`payment.duplicate.refund.queue`, `payment.late.refund.queue`), the channel refund-notified consumer
+  (`payment.refund.notified.refund.queue`), `RefundStatusSyncConsumer` and
   `RefundStatusSyncScheduler` run only in `mall-refund-service`, which relays its own `REFUND_SYNC` outbox messages.
-  `mall-payment-service` sets `spring.rabbitmq.listener.simple.auto-startup=false` (it publishes but does not consume) and
-  relays its own `PAYMENT_SUCCEEDED` / `DUPLICATE_PAYMENT_DETECTED` messages; `mall-admin-bff` and `mall-bill-service` keep
+  `mall-payment-service` sets `spring.rabbitmq.listener.simple.auto-startup=false` (it publishes but does not consume),
+  collects all channel payment/refund webhooks, and relays its own `PAYMENT_SUCCEEDED` / `DUPLICATE_PAYMENT_DETECTED` /
+  `REFUND_CHANNEL_NOTIFIED` messages; `mall-admin-bff` and `mall-bill-service` keep
   listeners and scheduling disabled. Do not duplicate order/payment consumers in another process without first removing the
   duplicate-consumer risk.
 - Outbox relay is sharded by domain: every service runs `LocalMessageSendJob` with `local-message.relay-biz-types` limited to
@@ -143,13 +145,21 @@ Declared by `cc.ivera.payment.infrastructure.mq.PaymentEventRabbitConfig`.
 | queue       | `payment.succeeded.order.queue`    | Durable queue consumed by the order context to advance the order to paid.                  |
 | queue       | `payment.duplicate.refund.queue`   | Durable queue consumed by `ExceptionPaymentRefundConsumer` for duplicate-payment reversal.  |
 | queue       | `payment.late.refund.queue`        | Durable queue consumed by `ExceptionPaymentRefundConsumer` for late-payment reversal.       |
+| queue       | `payment.refund.notified.refund.queue` | Durable queue consumed by `RefundChannelNotifiedConsumer` to apply channel refund results. |
+| exchange    | `seckill.order.exchange`           | Direct exchange for seckill asynchronous order creation.                                   |
+| queue       | `seckill.order.create.queue`       | Durable queue consumed by `SeckillOrderCreateConsumer`; DLX to `seckill.order.failure.exchange`. |
+| exchange    | `seckill.order.failure.exchange`   | Failure exchange for seckill order creation.                                                |
+| queue       | `seckill.order.create.failure.queue` | Operational failure queue for seckill order creation.                                     |
+| queue       | `seckill.order.parking.queue`      | Poison-message quarantine for seckill order creation; no automatic replay.                  |
 | queue       | `payment.succeeded.failure.queue`  | Durable operational failure queue for the succeeded event.                                 |
 | queue       | `payment.duplicate.failure.queue`  | Durable operational failure queue for the duplicate event.                                 |
 | queue       | `payment.late.failure.queue`       | Durable operational failure queue for the late event.                                      |
+| queue       | `payment.refund.notified.failure.queue` | Durable operational failure queue for the refund-notified event.                      |
 | queue       | `payment.event.parking.queue`      | Durable long-term poison-message quarantine; no automatic replay.                           |
 | routing key | `payment.succeeded`                | Event exchange to the succeeded order queue.                                                |
 | routing key | `payment.duplicate`                | Event exchange to the duplicate refund queue.                                               |
 | routing key | `payment.late`                     | Event exchange to the late refund queue.                                                    |
+| routing key | `payment.refund.notified`          | Event exchange to the channel refund-notified queue.                                        |
 | routing key | `<key>.failure`                    | Business queue DLX to the matching failure queue.                                           |
 
 Business queues are declared with `x-dead-letter-exchange=payment.event.failure.exchange` and
