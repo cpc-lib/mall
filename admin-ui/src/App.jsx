@@ -4,6 +4,7 @@ import AdminLayout from './components/AdminLayout.jsx'
 import { RequireAdmin } from './components/RouteGuard.jsx'
 
 const Login = lazy(() => import('./pages/Login.jsx'))
+const Dashboard = lazy(() => import('./pages/Dashboard.jsx'))
 const AdminOrders = lazy(() => import('./pages/AdminOrders.jsx'))
 const AdminShipping = lazy(() => import('./pages/AdminShipping.jsx'))
 const AdminProducts = lazy(() => import('./pages/AdminProducts.jsx'))
@@ -16,6 +17,8 @@ const UserList = lazy(() => import('./pages/UserList.jsx'))
 const Download = lazy(() => import('./pages/Download.jsx'))
 const PaymentConfig = lazy(() => import('./pages/PaymentConfig.jsx'))
 const Reconciliation = lazy(() => import('./pages/Reconciliation.jsx'))
+const SalesStats = lazy(() => import('./pages/SalesStats.jsx'))
+const AdminMarketing = lazy(() => import('./pages/AdminMarketing.jsx'))
 
 const admin = (node) => <RequireAdmin>{node}</RequireAdmin>
 
@@ -28,7 +31,8 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/admin" element={admin(<AdminLayout />)}>
-          <Route index element={<Navigate to="/admin/orders" replace />} />
+          <Route index element={<Navigate to="/admin/dashboard" replace />} />
+          <Route path="dashboard" element={<Dashboard />} />
           <Route path="orders" element={<AdminOrders />} />
           <Route path="shipping" element={<AdminShipping />} />
           <Route path="products" element={<AdminProducts />} />
@@ -40,11 +44,13 @@ export default function App() {
           <Route path="download" element={<Download />} />
           <Route path="payment-config" element={<PaymentConfig />} />
           <Route path="reconciliation" element={<Reconciliation />} />
+          <Route path="sales-stats" element={<SalesStats />} />
+          <Route path="marketing" element={<AdminMarketing />} />
         </Route>
         {/* 全屏 Excel 编辑器（新页签打开，铺满整页） */}
         <Route path="/admin/stock-edit/:id" element={admin(<StockExcelEditor />)} />
-        <Route path="/" element={<Navigate to="/admin/orders" replace />} />
-        <Route path="*" element={<Navigate to="/admin/orders" replace />} />
+        <Route path="/" element={<Navigate to="/admin/dashboard" replace />} />
+        <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
       </Routes>
       </Suspense>
     </HashRouter>

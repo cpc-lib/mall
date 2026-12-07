@@ -12,6 +12,7 @@ const OrdersV2 = lazy(() => import('./pages/OrdersV2.jsx'))
 const Account = lazy(() => import('./pages/Account.jsx'))
 const RefundApplications = lazy(() => import('./pages/RefundApplications.jsx'))
 const Addresses = lazy(() => import('./pages/Addresses.jsx'))
+const Marketing = lazy(() => import('./pages/Marketing.jsx'))
 
 const auth = (node) => <RequireAuth>{node}</RequireAuth>
 
@@ -34,6 +35,7 @@ export default function App() {
           <Route path="/refund-applications" element={auth(<RefundApplications />)} />
           <Route path="/account" element={auth(<Account />)} />
           <Route path="/addresses" element={auth(<Addresses />)} />
+          <Route path="/marketing" element={<Marketing />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         </Suspense>

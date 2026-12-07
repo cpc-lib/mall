@@ -9,6 +9,7 @@ import {
   message,
   Modal,
   Row,
+  Select,
   Space,
   Statistic,
   Table,
@@ -23,6 +24,7 @@ import {
   listDiscrepancies,
   listImports,
   listRecords,
+  pullChannelBill,
   reconcileImport,
   resolveDiscrepancy,
   uploadBill
@@ -37,6 +39,23 @@ const IMPORT_STATUS_COLOR = { IMPORTED: 'processing', RECONCILED: 'success', FAI
 const RECORD_TYPE_COLOR = { PAY: 'green', REFUND: 'orange' }
 const DISCREPANCY_STATUS_COLOR = { OPEN: 'warning', RESOLVED: 'success' }
 const BILL_KIND_COLOR = { ALL: 'geekblue', SUCCESS: 'green', REFUND: 'orange' }
+const CHANNEL_OPTIONS = [
+  { value: 'STRIPE', label: 'Stripe' },
+  { value: 'APPLE_PAY', label: 'Apple Pay (Stripe)' },
+  { value: 'GOOGLE_PAY', label: 'Google Pay (Stripe)' },
+  { value: 'PAYPAL', label: 'PayPal' },
+  { value: 'ALIPAY', label: '支付宝' },
+  { value: 'WXPAY', label: '微信支付' }
+]
+const CHANNEL_LABEL = Object.fromEntries(CHANNEL_OPTIONS.map((c) => [c.value, c.label]))
+const CHANNEL_COLOR = {
+  STRIPE: 'purple',
+  APPLE_PAY: 'geekblue',
+  GOOGLE_PAY: 'cyan',
+  PAYPAL: 'blue',
+  ALIPAY: 'processing',
+  WXPAY: 'green'
+}
 
 const DISCREPANCY_TYPE_OPTIONS = [
   { value: 'PAY_CHANNEL_ONLY', label: '支付-渠道有本地无' },
@@ -67,6 +86,10 @@ export default function Reconciliation() {
   const [uploadDate, setUploadDate] = useState(null)
   const [fileList, setFileList] = useState([])
   const [uploading, setUploading] = useState(false)
+
+  const [pullChannel, setPullChannel] = useState('STRIPE')
+  const [pullDate, setPullDate] = useState(null)
+  const [pulling, setPulling] = useState(false)
 
   const [summaryOpen, setSummaryOpen] = useState(false)
   const [summaryLoading, setSummaryLoading] = useState(false)
@@ -240,6 +263,27 @@ export default function Reconciliation() {
     })
   }
 
+  const handlePull = () => {
+    if (!pullChannel) {
+      message.warning('请选择支付渠道')
+      return
+    }
+    if (!pullDate) {
+      message.warning('请选择要拉取的对账日期')
+      return
+    }
+    setPulling(true)
+    pullChannelBill(pullChannel, pullDate.format('YYYY-MM-DD'))
+      .then((res) => {
+        message.success(res?.message || '渠道账单拉取并对账完成')
+        setImportPage(1)
+        loadImports()
+      })
+      .finally(() => {
+        setPulling(false)
+      })
+  }
+
   const openDrilldown = (row) => {
     setCurrentDisc(row)
     setDrillData(null)
@@ -312,6 +356,12 @@ export default function Reconciliation() {
 
   const importColumns = [
     { title: '批次号', dataIndex: 'importNo', width: 180 },
+    {
+      title: '支付渠道',
+      dataIndex: 'channelCode',
+      width: 130,
+      render: (code) => <Tag color={CHANNEL_COLOR[code] || 'default'}>{CHANNEL_LABEL[code] || code || 'WXPAY'}</Tag>
+    },
     { title: '账单日期', dataIndex: 'billDate', width: 110 },
     {
       title: '账单种类',
@@ -531,6 +581,38 @@ export default function Reconciliation() {
               <Form.Item>
                 <Button type="primary" loading={uploading} onClick={handleUpload}>
                   上传并对账
+                </Button>
+              </Form.Item>
+            </Form>
+          </Space>
+        </Card>
+
+        <Card title="多渠道 API 主动拉单对账（Stripe / Apple Pay / Google Pay / PayPal / 支付宝 / 微信）" style={{ marginBottom: 16 }}>
+          <Space direction="vertical" style={{ width: '100%' }} size="middle">
+            <Alert
+              type="info"
+              showIcon
+              message="直接从所选支付渠道拉取指定自然日（Asia/Shanghai 00:00~24:00）的支付与退款交易记录，自动落入渠道账本并与平台账本双向逐笔核对。"
+            />
+            <Form layout="inline">
+              <Form.Item label="支付渠道" required>
+                <Select
+                  value={pullChannel}
+                  onChange={setPullChannel}
+                  options={CHANNEL_OPTIONS}
+                  style={{ width: 180 }}
+                />
+              </Form.Item>
+              <Form.Item label="对账日期" required>
+                <DatePicker
+                  value={pullDate}
+                  onChange={setPullDate}
+                  placeholder="选择对账日期"
+                />
+              </Form.Item>
+              <Form.Item>
+                <Button type="primary" loading={pulling} onClick={handlePull}>
+                  从渠道拉取并对账
                 </Button>
               </Form.Item>
             </Form>

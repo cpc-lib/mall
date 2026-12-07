@@ -3,6 +3,7 @@ import UiIcon from './UiIcon.jsx'
 
 const tabs = [
   { to: '/', icon: 'home', label: '首页' },
+  { to: '/marketing', icon: 'tag', label: '秒杀券' },
   { to: '/cart', icon: 'cart', label: '购物车' },
   { to: '/orders', icon: 'box', label: '订单' },
   { to: '/account', icon: 'user', label: '我的' }

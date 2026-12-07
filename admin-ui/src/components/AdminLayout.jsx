@@ -5,7 +5,10 @@ import authApi from '@/api/auth'
 import { clearAuth, getRefreshToken, getUser } from '@/utils/authStore'
 
 const MENU = [
+  { key: '/admin/dashboard', label: '经营驾驶舱' },
   { key: '/admin/orders', label: '订单管理' },
+  { key: '/admin/sales-stats', label: '销售统计' },
+  { key: '/admin/marketing', label: '秒杀与优惠券' },
   { key: '/admin/shipping', label: '订单发货' },
   { key: '/admin/products', label: '商品库存' },
   { key: '/admin/refunds', label: '退款受理' },
@@ -22,7 +25,7 @@ export default function AdminLayout() {
   const nav = useNavigate()
   const { pathname } = useLocation()
   const user = getUser()
-  const selected = MENU.find(m => pathname.startsWith(m.key))?.key || '/admin/orders'
+  const selected = MENU.find(m => pathname.startsWith(m.key))?.key || '/admin/dashboard'
   const logout = async () => {
     try { await authApi.logout(getRefreshToken()) } finally { clearAuth(); nav('/login') }
   }

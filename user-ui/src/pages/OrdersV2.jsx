@@ -57,7 +57,50 @@ export default function OrdersV2() {
     return () => clearInterval(timer)
   }, [wxCode])
   const pay = async d => {
-    if (d.order.paymentType === '支付宝') {
+    const pt = d.order.paymentType
+    if (pt === 'Stripe' || pt === 'Apple Pay' || pt === 'Google Pay') {
+      const r = await checkoutApi.stripePay(d.order.orderNo)
+      const checkoutUrl = r.data?.checkoutUrl
+      if (!checkoutUrl) { message.error(`未获取到 ${pt} 支付链接，请稍后重试`); return }
+      window.open(checkoutUrl, '_blank', 'noopener')
+      setWxCode({
+        orderNo: d.order.orderNo,
+        codeUrl: checkoutUrl,
+        isHosted: true,
+        openLabel: `前往 ${pt} 收银台支付`,
+        payTitle: `${pt} 在线支付`,
+        scanHint: `已为您打开 ${pt} 托管收银台，如浏览器拦截弹窗可点击下方按钮前往支付`
+      })
+      return
+    }
+    if (pt === 'PayPal') {
+      const r = await checkoutApi.paypalPay(d.order.orderNo)
+      const approveUrl = r.data?.approveUrl
+      if (!approveUrl) { message.error('未获取到 PayPal 支付链接，请稍后重试'); return }
+      window.open(approveUrl, '_blank', 'noopener')
+      setWxCode({
+        orderNo: d.order.orderNo,
+        codeUrl: approveUrl,
+        isHosted: true,
+        openLabel: '前往 PayPal 收银台支付',
+        payTitle: 'PayPal 在线支付',
+        scanHint: '已为您打开 PayPal 官方收银台，授权完成后点击下方按钮自动扣款并确认结果'
+      })
+      return
+    }
+    if (pt === '云购OS微信' || pt === '云购OS支付宝') {
+      const r = await checkoutApi.yungouosPay(d.order.orderNo)
+      const codeUrl = r.data?.codeUrl || r.data?.code_url
+      if (!codeUrl) { message.error('未获取到支付二维码，请稍后重试'); return }
+      setWxCode({
+        orderNo: d.order.orderNo,
+        codeUrl,
+        payTitle: pt === '云购OS支付宝' ? '支付宝扫码支付' : '微信扫码支付',
+        scanHint: pt === '云购OS支付宝' ? '请使用支付宝扫描二维码完成支付' : '请使用微信扫描二维码完成支付'
+      })
+      return
+    }
+    if (pt === '支付宝') {
       // 必须在 await 前同步打开窗口，否则浏览器会判定弹窗非用户手势触发而静默拦截
       const w = window.open('', '_blank')
       if (!w) { message.warning('浏览器已拦截支付窗口，请允许本站弹出窗口后重试'); return }
@@ -71,7 +114,7 @@ export default function OrdersV2() {
       const r = await checkoutApi.wxpay(d.order.orderNo)
       const codeUrl = r.data?.codeUrl || r.data?.code_url
       if (!codeUrl) { message.error('未获取到微信支付二维码，请稍后重试'); return }
-      setWxCode({ orderNo: d.order.orderNo, codeUrl })
+      setWxCode({ orderNo: d.order.orderNo, codeUrl, payTitle: '微信扫码支付', scanHint: '请使用微信扫描二维码完成支付' })
     }
   }
   const queryPayResult = async () => {
@@ -212,11 +255,14 @@ export default function OrdersV2() {
           </>
           : <p>订单尚未发货</p>}
     </Modal>
-    <Modal open={!!wxCode} title="微信扫码支付" footer={null} width={380} centered onCancel={() => setWxCode(null)}>
+    <Modal open={!!wxCode} title={wxCode?.payTitle || '扫码支付'} footer={null} width={380} centered onCancel={() => setWxCode(null)}>
       <div style={{ textAlign: 'center' }}>
-        {wxCode?.codeUrl && <div className="qr-frame"><QRCodeSVG value={wxCode.codeUrl} size={280} level="M" includeMargin /></div>}
-        <p style={{ marginTop: 14, marginBottom: 4, fontWeight: 600 }}>请使用微信扫描二维码完成支付</p>
+        {!wxCode?.isHosted && wxCode?.codeUrl && <div className="qr-frame"><QRCodeSVG value={wxCode.codeUrl} size={280} level="M" includeMargin /></div>}
+        <p style={{ marginTop: 14, marginBottom: 4, fontWeight: 600 }}>{wxCode?.scanHint || '请扫描二维码完成支付'}</p>
         <p style={{ color: '#999', fontSize: 12, marginBottom: 12 }}>支付完成后点击下方按钮查询结果，页面也会自动刷新</p>
+        {wxCode?.isHosted && wxCode?.codeUrl && (
+          <Button block style={{ marginBottom: 8 }} onClick={() => window.open(wxCode.codeUrl, '_blank', 'noopener')}>{wxCode.openLabel || '前往收银台支付'}</Button>
+        )}
         <Button type="primary" block loading={payQuerying} onClick={queryPayResult}>我已支付，查询支付结果</Button>
         <div style={{ marginTop: 10, wordBreak: 'break-all', color: '#bbb', fontSize: 11 }}>{wxCode?.codeUrl}</div>
       </div>

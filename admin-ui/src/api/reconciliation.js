@@ -15,6 +15,38 @@ export function uploadBill(formData) {
 }
 
 /**
+ * 主动从指定支付渠道（STRIPE / APPLE_PAY / GOOGLE_PAY / PAYPAL / ALIPAY / WXPAY）拉取交易账单并自动对账
+ */
+export function pullChannelBill(channelCode, billDate) {
+  return request({
+    url: '/api/reconciliation/bill/pull',
+    method: 'post',
+    data: { channelCode, billDate }
+  })
+}
+
+/**
+ * 一键批量触发多渠道自动拉账对账（默认 T-1 日）
+ */
+export function autoRunAllChannels(billDate) {
+  return request({
+    url: '/api/reconciliation/bill/auto-run',
+    method: 'post',
+    params: billDate ? { billDate } : undefined
+  })
+}
+
+/**
+ * 查询支持拉单对账的支付渠道清单
+ */
+export function listSupportedChannels() {
+  return request({
+    url: '/api/reconciliation/channels',
+    method: 'get'
+  })
+}
+
+/**
  * 导入批次列表，billDate 可选过滤
  */
 export function listImports(params) {

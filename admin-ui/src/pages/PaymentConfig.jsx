@@ -6,10 +6,19 @@ import { CONFIG_STATUS_COLOR } from '@/utils/statusLabels'
 const defaultChannelForm = () => ({
   id: null,
   channelName: '',
-  channelCode: '',
+  channelCode: 'STRIPE',
   channelStatus: 'ENABLED',
+  deprecated: '0',
   channelDesc: '',
-  configParams: '',
+  configParams: '{"apiBaseUrl":"https://api.stripe.com","currency":"cny","successUrl":"http://localhost:3000/#/orders?stripe_paid=1&orderNo={ORDER_NO}","cancelUrl":"http://localhost:3000/#/orders?stripe_cancel=1&orderNo={ORDER_NO}"}',
+  stripeSecretKey: '',
+  stripePublishableKey: '',
+  stripeWebhookSecret: '',
+  paypalClientId: '',
+  paypalClientSecret: '',
+  paypalWebhookId: '',
+  yungouosMchId: '',
+  yungouosKey: '',
   sortOrder: 0
 })
 
@@ -183,9 +192,12 @@ export default function PaymentConfig() {
     {
       title: '状态',
       dataIndex: 'channelStatus',
-      width: 110,
-      render: (status) => (
-        <Tag color={CONFIG_STATUS_COLOR[status] || 'default'}>{status}</Tag>
+      width: 150,
+      render: (status, row) => (
+        <Space size={4}>
+          <Tag color={CONFIG_STATUS_COLOR[status] || 'default'}>{status}</Tag>
+          {row.deprecated === '1' && <Tag color="default">已废弃</Tag>}
+        </Space>
       )
     },
     { title: '描述', dataIndex: 'channelDesc' },
@@ -197,7 +209,11 @@ export default function PaymentConfig() {
       render: (_, row) => (
         <Space size="small">
           <Button type="link" onClick={() => openChannelDialog(row)}>编辑</Button>
-          <Button type="link" onClick={() => toggleChannelStatus(row)}>
+          <Button
+            type="link"
+            disabled={row.deprecated === '1' && row.channelStatus !== 'ENABLED'}
+            onClick={() => toggleChannelStatus(row)}
+          >
             {row.channelStatus === 'ENABLED' ? '禁用' : '启用'}
           </Button>
           <Button type="link" danger onClick={() => deleteChannel(row)}>删除</Button>
@@ -316,12 +332,18 @@ export default function PaymentConfig() {
             <Input />
           </Form.Item>
           <Form.Item label="渠道编码" name="channelCode" rules={[{ required: true, message: '请输入渠道编码' }]}>
-            <Input placeholder="例如：WXPAY、ALIPAY" />
+            <Input placeholder="例如：STRIPE、APPLE_PAY、GOOGLE_PAY、PAYPAL" />
           </Form.Item>
           <Form.Item label="状态" name="channelStatus" rules={[{ required: true, message: '请选择状态' }]}>
             <Select>
               <Select.Option value="ENABLED">启用</Select.Option>
               <Select.Option value="DISABLED">禁用</Select.Option>
+            </Select>
+          </Form.Item>
+          <Form.Item label="是否已废弃" name="deprecated" initialValue="0">
+            <Select>
+              <Select.Option value="0">否（正常渠道）</Select.Option>
+              <Select.Option value="1">是（已废弃，仅保留历史订单兼容）</Select.Option>
             </Select>
           </Form.Item>
           <Form.Item label="排序" name="sortOrder" initialValue={0}>
@@ -330,7 +352,34 @@ export default function PaymentConfig() {
           <Form.Item label="描述" name="channelDesc">
             <Input />
           </Form.Item>
-          <Divider plain orientation="left">微信商户信息</Divider>
+          <Divider plain orientation="left">Stripe / Apple Pay / Google Pay 商户信息（主推）</Divider>
+          <Form.Item label="Stripe Secret Key（sk_test_... / sk_live_...）" name="stripeSecretKey">
+            <Input.Password autoComplete="new-password" placeholder="Apple Pay / Google Pay 留空将自动复用 STRIPE 渠道密钥；保存后显示为 ******" />
+          </Form.Item>
+          <Form.Item label="Stripe Publishable Key（pk_test_... / pk_live_...）" name="stripePublishableKey">
+            <Input placeholder="在 Stripe Dashboard → Developers → API keys 获取" />
+          </Form.Item>
+          <Form.Item label="Stripe Webhook Secret（whsec_...）" name="stripeWebhookSecret">
+            <Input.Password autoComplete="new-password" placeholder="Webhook 签名密钥，保存后显示为 ******" />
+          </Form.Item>
+          <Divider plain orientation="left">PayPal 商户信息（主推）</Divider>
+          <Form.Item label="PayPal Client ID" name="paypalClientId">
+            <Input placeholder="在 PayPal Developer Dashboard 获取 REST App Client ID" />
+          </Form.Item>
+          <Form.Item label="PayPal Client Secret" name="paypalClientSecret">
+            <Input.Password autoComplete="new-password" placeholder="保存后显示为 ******，留空不修改请保持 ******" />
+          </Form.Item>
+          <Form.Item label="PayPal Webhook ID" name="paypalWebhookId">
+            <Input placeholder="PayPal Webhook ID（用于官方验签接口校验异步通知）" />
+          </Form.Item>
+          <Divider plain orientation="left">YunGouOS 商户信息（已废弃·仅历史兼容）</Divider>
+          <Form.Item label="YunGouOS 商户号（mch_id）" name="yungouosMchId">
+            <Input placeholder="在 YunGouOS 控制台获取的微信/支付宝商户号" />
+          </Form.Item>
+          <Form.Item label="YunGouOS 商户密钥（key）" name="yungouosKey">
+            <Input.Password autoComplete="new-password" placeholder="保存后显示为 ******，留空不修改请保持 ******" />
+          </Form.Item>
+          <Divider plain orientation="left">微信直连商户信息（已废弃·仅历史兼容）</Divider>
           <Form.Item label="微信 AppID" name="appid">
             <Input placeholder="例如：wx74862e0dfcf69954" />
           </Form.Item>
@@ -349,7 +398,7 @@ export default function PaymentConfig() {
           <Form.Item label="APIv2 密钥（partnerKey）" name="partnerKey">
             <Input.Password autoComplete="new-password" />
           </Form.Item>
-          <Divider plain orientation="left">支付宝商户信息</Divider>
+          <Divider plain orientation="left">支付宝直连商户信息（已废弃·仅历史兼容）</Divider>
           <Form.Item label="支付宝应用 ID" name="alipayAppId">
             <Input placeholder="例如：9021000136667568" />
           </Form.Item>

@@ -1,17 +1,34 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Button, Cascader, Empty, Form, Input, Modal, Tag, message } from 'antd'
+import { Button, Cascader, Empty, Form, Input, Modal, Select, Tag, message } from 'antd'
 import { Link } from 'react-router-dom'
 import cartApi from '@/api/cart'
 import checkoutApi from '@/api/checkout'
 import paymentConfigApi from '@/api/paymentConfig'
 import addressApi from '@/api/address'
+import marketingApi from '@/api/marketing'
 import { getRegionTree } from '@/api/region'
 import { mallImg, onMallImgError } from '@/assets/mallImgs'
 
-const paymentTypeOf = code => code === 'WXPAY' ? '微信' : code === 'ALIPAY' ? '支付宝' : ''
+const paymentTypeOf = code => {
+  if (code === 'STRIPE') return 'Stripe'
+  if (code === 'APPLE_PAY') return 'Apple Pay'
+  if (code === 'GOOGLE_PAY') return 'Google Pay'
+  if (code === 'PAYPAL') return 'PayPal'
+  if (code === 'YUNGOUOS_WXPAY') return '云购OS微信'
+  if (code === 'YUNGOUOS_ALIPAY') return '云购OS支付宝'
+  if (code === 'WXPAY') return '微信'
+  if (code === 'ALIPAY') return '支付宝'
+  return ''
+}
 const CHANNEL_META = {
-  WXPAY: { name: '微信支付', desc: '使用微信扫码支付（沙箱演示）', glyph: '微', cls: 'wx' },
-  ALIPAY: { name: '支付宝', desc: '跳转支付宝完成支付（沙箱演示）', glyph: '支', cls: 'ali' }
+  STRIPE: { name: 'Stripe 在线支付', desc: '跳转 Stripe 安全收银台完成支付（支持银行卡等）', glyph: 'S', cls: 'ali' },
+  APPLE_PAY: { name: 'Apple Pay', desc: '通过 Apple Pay 快捷支付（Safari / iOS 设备自动唤起）', glyph: '', cls: 'ali' },
+  GOOGLE_PAY: { name: 'Google Pay', desc: '通过 Google Pay 快捷支付（Chrome / Android 设备自动唤起）', glyph: 'G', cls: 'wx' },
+  PAYPAL: { name: 'PayPal 支付', desc: '跳转 PayPal 官方收银台完成支付', glyph: 'P', cls: 'ali' },
+  YUNGOUOS_WXPAY: { name: '微信支付（YunGouOS·已废弃）', desc: '已废弃渠道，仅保留历史订单兼容', glyph: '微', cls: 'wx' },
+  YUNGOUOS_ALIPAY: { name: '支付宝（YunGouOS·已废弃）', desc: '已废弃渠道，仅保留历史订单兼容', glyph: '支', cls: 'ali' },
+  WXPAY: { name: '微信支付（直连·已废弃）', desc: '已废弃直连渠道', glyph: '微', cls: 'wx' },
+  ALIPAY: { name: '支付宝（直连·已废弃）', desc: '已废弃直连渠道', glyph: '支', cls: 'ali' }
 }
 const channelMetaOf = code => CHANNEL_META[code] || { name: code, desc: '沙箱演示渠道', glyph: (code || '?').slice(0, 1), cls: '' }
 
@@ -25,10 +42,16 @@ export default function Cart() {
   const [submitting, setSubmitting] = useState(false)
   const [addrForm] = Form.useForm()
   const [regions, setRegions] = useState([])
+  const [myCoupons, setMyCoupons] = useState([])
+  const [selectedCouponId, setSelectedCouponId] = useState(null)
   const load = async () => {
-    const [cart, payApps, addrs] = await Promise.all([cartApi.list(), paymentConfigApi.listEnabledApps(), addressApi.list()])
+    const [cart, payApps, addrs, coupons] = await Promise.all([
+      cartApi.list(), paymentConfigApi.listEnabledApps(), addressApi.list(),
+      marketingApi.listMyCoupons('UNUSED').catch(() => ({ data: [] }))
+    ])
     setItems(cart.data || [])
     setApps(payApps.data || [])
+    setMyCoupons(coupons.data || [])
     const list = addrs.data || []
     setAddressList(list)
     if (list.length > 0) {
@@ -56,6 +79,18 @@ export default function Cart() {
 
   const selectedItems = items.filter(i => i.selected)
   const total = selectedItems.reduce((s, i) => s + Number(i.latestPrice || 0) * Number(i.quantity || 0), 0)
+  const couponDiscount = useMemo(() => {
+    const c = myCoupons.find(x => x.id === selectedCouponId)
+    if (!c || total <= 1 || total < (c.minOrderAmount || 0)) return 0
+    if (c.couponType === 'DISCOUNT') {
+      const rate = c.discountRate || 100
+      let d = total - Math.floor((total * rate) / 100)
+      if (c.maxDiscountAmount && c.maxDiscountAmount > 0) d = Math.min(d, c.maxDiscountAmount)
+      return Math.min(Math.max(0, d), total - 1)
+    }
+    return Math.min(Math.max(0, c.discountAmount || 0), total - 1)
+  }, [myCoupons, selectedCouponId, total])
+  const finalTotal = Math.max(0, total - couponDiscount)
   const canCheckout = selectedItems.length > 0 && selectedItems.every(i => i.available) && Boolean(channelCode)
   const changeQty = async (row, q) => { await cartApi.put({ productId: row.productId, quantity: q, selected: row.selected }); await load() }
   const removeItem = async productId => { await cartApi.remove(productId); await load() }
@@ -68,6 +103,7 @@ export default function Cart() {
     if (!paymentType) return message.error(`暂不支持渠道 ${channelCode}`)
     const payload = { paymentType, paymentAppId: app.id }
     if (selectedAddrId) payload.addressId = selectedAddrId
+    if (selectedCouponId && couponDiscount > 0) payload.userCouponId = selectedCouponId
     const idempotencyKey = window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`
     setSubmitting(true)
     try {
@@ -154,6 +190,24 @@ export default function Cart() {
             </div>
           )}
         </div>
+        <div className="m-pay-label">优惠券（可选）</div>
+        <div style={{ marginBottom: 12 }}>
+          <Select
+            allowClear
+            style={{ width: '100%' }}
+            placeholder={myCoupons.length > 0 ? '选择可用优惠券' : '暂无可用优惠券，可前往「秒杀券」领取'}
+            value={selectedCouponId}
+            onChange={(val) => setSelectedCouponId(val || null)}
+            options={myCoupons.map(c => {
+              const eligible = total >= (c.minOrderAmount || 0)
+              return {
+                value: c.id,
+                disabled: !eligible,
+                label: `${c.couponName}${eligible ? '' : `（需满 ¥${((c.minOrderAmount || 0) / 100).toFixed(2)}）`}`
+              }
+            })}
+          />
+        </div>
         <div className="m-pay-label">支付方式</div>
         <div className="m-pay-list">
           {channels.map(c => (
@@ -170,7 +224,10 @@ export default function Cart() {
       </div>}
       <div className="tb-cart-bar">
         <span className="m-dim">已选 <b className="m-count">{selectedItems.length}</b> 件商品</span>
-        <div className="tb-cart-total">合计：<b>¥{(total / 100).toFixed(2)}</b></div>
+        <div className="tb-cart-total">
+          合计：<b>¥{(finalTotal / 100).toFixed(2)}</b>
+          {couponDiscount > 0 && <span style={{ fontSize: 11, color: '#ff4d4f', marginLeft: 4 }}>（已减 ¥{(couponDiscount / 100).toFixed(2)}）</span>}
+        </div>
         <Button className="tb-cart-checkout" disabled={!canCheckout || submitting} loading={submitting} onClick={checkout}>结 算</Button>
       </div>
     </div>
