@@ -1,6 +1,6 @@
 # Tasks：P8 可观测性落地
 
-> 依据：`specs/p8-observability/spec.md`
+> 依据：`spec/superpowers/spec/p8-observability/spec.md`
 > 执行约束：JDK 21 编译；每步只改 Spec 列出的文件；完成后 `mvn clean test` 全绿。
 
 ## T1 依赖：引入 Prometheus registry

@@ -1,6 +1,6 @@
 # 任务清单（tasks.md）
 
-> 对应 [spec.md](spec.md)。按顺序执行，每步都给出可验证的完成判据。
+> 对应 [spec.md](../../spec/p1-p2-closure/spec.md)。按顺序执行，每步都给出可验证的完成判据。
 
 ## T1 收敛退款侧分布式锁 Key（P1-2）
 

@@ -1,8 +1,8 @@
 # SPU / SKU 与商品属性体系扩展实施计划（PLAN）
 
 > **状态**：实施计划（Plan），待评审确认后进入开发。  
-> **配套规格**：[spec.md](spec.md)（数据字典、接口契约、状态机与验收用例）。  
-> **约束基线**：[AGENTS.md](../../AGENTS.md)、[README.md 第 15 章](../../README.md#15-代码导览)。
+> **配套规格**：[spec.md](../../spec/spu-sku-attributes/spec.md)（数据字典、接口契约、状态机与验收用例）。  
+> **约束基线**：[AGENTS.md](../../../../AGENTS.md)、[README.md 第 15 章](../../../../README.md#15-代码导览)。
 
 ---
 
@@ -10,7 +10,7 @@
 
 ### 1.1 现状痛点
 
-当前系统中，`t_product` 是扁平的单层商品表（`id, title, price, available_stock, locked_stock, sold_stock, lost_stock, product_status`），[schema.sql](../../backend/env/sql/dm8/schema.sql#L401-L402) 明确标注：
+当前系统中，`t_product` 是扁平的单层商品表（`id, title, price, available_stock, locked_stock, sold_stock, lost_stock, product_status`），[schema.sql](../../../../backend/env/sql/dm8/schema.sql#L401-L402) 明确标注：
 
 ```text
 商品表：库存单元（本系统无独立 SKU 维度，product_id 兼作文档模型中的 sku_id）
@@ -26,7 +26,7 @@
 
 ### 1.2 演进目标
 
-在**严格遵守 [AGENTS.md](../../AGENTS.md) 全部领域不变量（库存四桶恒等式、防超卖条件 UPDATE、`biz_no` 幂等、订单成交快照不可变、退款防超退）**的前提下：
+在**严格遵守 [AGENTS.md](../../../../AGENTS.md) 全部领域不变量（库存四桶恒等式、防超卖条件 UPDATE、`biz_no` 幂等、订单成交快照不可变、退款防超退）**的前提下：
 
 1. 建立 **SPU（款 / 聚合展示单元）→ SKU（最小计价与物理库存单元）** 双层商品模型。
 2. 建立 **双层商品属性模型**：
@@ -120,7 +120,7 @@ flowchart TB
 
 ## 4. 数据库变更计划（仅修改 `backend/env/sql/dm8/schema.sql`）
 
-遵循 [AGENTS.md §7](../../AGENTS.md#7-数据库变更规则)，所有表结构与种子数据集中在 `backend/env/sql/dm8/schema.sql` 中维护，保持可重复执行（先按依赖顺序 `DROP TABLE IF EXISTS ... CASCADE` 再 `CREATE`）：
+遵循 [AGENTS.md §7](../../../../AGENTS.md#7-数据库变更规则)，所有表结构与种子数据集中在 `backend/env/sql/dm8/schema.sql` 中维护，保持可重复执行（先按依赖顺序 `DROP TABLE IF EXISTS ... CASCADE` 再 `CREATE`）：
 
 1. **新增 4 张表**：
    - `t_product_spu`：SPU 主表（`id, spu_code, title, subtitle, category_name, brand_name, main_image, description, spu_status, spec_mode, min_price, max_price, default_sku_id, create_time, update_time`）。

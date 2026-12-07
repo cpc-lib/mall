@@ -6,7 +6,7 @@
 | 上游计划 | [plan.md](plan.md)（架构决策与分阶段实施计划） |
 | 适用模块 | `mall-api-product`、`mall-product-service`、`mall-api-cart`、`mall-cart-service`、`mall-api-order`、`mall-order-service`、`mall-refund-service`、`mall-core`、`mall-user-bff`、`mall-admin-bff`、`user-ui`、`admin-ui` |
 | 数据权威 | `backend/env/sql/dm8/schema.sql` |
-| 约束基线 | [AGENTS.md](../../AGENTS.md)、[README.md 第 15 章](../../README.md#15-代码导览) |
+| 约束基线 | [AGENTS.md](../../../../AGENTS.md)、[README.md 第 15 章](../../../../README.md#15-代码导览) |
 
 ---
 
