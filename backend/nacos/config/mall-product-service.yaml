@@ -21,7 +21,7 @@ mybatis-plus:
 # Excel 导入文件存储（V6）：storage=local 落本地 dir 目录；storage=minio 走 MinIO 对象存储
 stock:
   import:
-    storage: ${STOCK_IMPORT_STORAGE:minio}
+    storage: ${STOCK_IMPORT_STORAGE:local}
     dir: ${STOCK_IMPORT_DIR:D:/release/payment-demo-java-dm/upload}
     minio:
       endpoint: ${STOCK_IMPORT_MINIO_ENDPOINT:http://192.168.1.200:39000}
