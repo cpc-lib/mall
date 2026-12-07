@@ -50,7 +50,9 @@ public class AuthInterceptor implements HandlerInterceptor {
     }
 
     private boolean isUserOnlyShopping(String uri) {
-        return uri.startsWith("/api/cart") || uri.startsWith("/api/checkout");
+        return uri.startsWith("/api/cart") || uri.startsWith("/api/checkout")
+            || (uri.startsWith("/api/seckill/") && uri.endsWith("/order"))
+            || (uri.startsWith("/api/coupons/") && uri.endsWith("/claim"));
     }
 
     /**
@@ -67,15 +69,24 @@ public class AuthInterceptor implements HandlerInterceptor {
         if (uri.equals("/api/auth/login") || uri.equals("/api/auth/register")
             || uri.equals("/api/auth/refresh") || uri.equals("/api/auth/password-reset-request")) return true;
 
-        // 2. 支付渠道异步回调（微信/支付宝服务器回调，不带 Authorization）
-        if (uri.equals("/api/wx-pay/native/notify")          // 微信 V3 支付回调
-            || uri.equals("/api/wx-pay-v2/native/notify")   // 微信 V2 支付回调
-            || uri.equals("/api/wx-pay/refunds/notify")     // 微信退款回调
-            || uri.equals("/api/ali-pay/trade/notify"))     // 支付宝支付回调
+        // 2. 支付渠道异步回调（微信/支付宝/YunGouOS 服务器回调，不带 Authorization）
+        if (uri.equals("/api/wx-pay/native/notify")          // 微信 V3 支付回调（已废弃，保留兼容）
+            || uri.equals("/api/wx-pay-v2/native/notify")   // 微信 V2 支付回调（已废弃，保留兼容）
+            || uri.equals("/api/wx-pay/refunds/notify")     // 微信退款回调（已废弃，保留兼容）
+            || uri.equals("/api/ali-pay/trade/notify")      // 支付宝支付回调（已废弃，保留兼容）
+            || uri.equals("/api/yungouos-pay/wxpay/notify") // YunGouOS 微信支付回调
+            || uri.equals("/api/yungouos-pay/alipay/notify")// YunGouOS 支付宝支付回调
+            || uri.equals("/api/yungouos-pay/refund/notify")// YunGouOS 退款回调
+            || uri.equals("/api/stripe-pay/webhook")        // Stripe Webhook 异步通知（内部强制验签）
+            || uri.equals("/api/stripe-pay/refund/webhook") // Stripe 退款 Webhook 异步通知（内部强制验签）
+            || uri.equals("/api/paypal-pay/webhook")        // PayPal Webhook 异步通知（内部官方验签）
+            || uri.equals("/api/paypal-pay/refund/webhook"))// PayPal 退款 Webhook 异步通知（内部官方验签）
             return true;
 
-        // 3. 商品浏览（GET 方法公开，写操作需登录）
-        if (uri.startsWith("/api/product") && "GET".equalsIgnoreCase(method)) return true;
+        // 3. 商品浏览、领券模板与秒杀活动浏览（GET 方法公开，写操作需登录）
+        if ((uri.startsWith("/api/product")
+            || uri.equals("/api/coupons/templates")
+            || uri.equals("/api/seckill/activities")) && "GET".equalsIgnoreCase(method)) return true;
 
         // 4. 行政区划（用户端地址选择器，GET 公开）
         if (uri.startsWith("/api/regions") && "GET".equalsIgnoreCase(method)) return true;

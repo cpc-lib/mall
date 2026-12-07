@@ -45,17 +45,17 @@ spring:
             - DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials, RETAIN_FIRST
 
           routes:
-            # 退款域直连 refund-service；比 admin / payment 更具体，必须排在最前
+            # 退款申请/查询/管理端直连 refund-service；退款渠道 Webhook 回调已收口到 payment-service（由下方 payment 路由通配承接）
             - id: mall-refund-service
               uri: ${MALL_REFUND_SERVICE_URI:lb://mall-refund-service}
               predicates:
-                - Path=/api/refund-applies/**,/api/refund-info/**,/api/wx-pay/refunds,/api/wx-pay/refunds/**,/api/wx-pay/query-refund/**,/api/ali-pay/trade/refund,/api/ali-pay/trade/refund/**,/api/ali-pay/trade/fastpay/refund/**,/api/admin/refund/**,/api/order/*/cancel
+                - Path=/api/refund-applies/**,/api/refund-info/**,/api/wx-pay/refunds,/api/wx-pay/refunds/*/*,/api/wx-pay/query-refund/**,/api/ali-pay/trade/refund,/api/ali-pay/trade/refund/**,/api/ali-pay/trade/fastpay/refund/**,/api/admin/refund/**,/api/order/*/cancel
 
             # 订单管理端入口 → order-service；比 /api/admin/** 更具体，必须排在 admin 路由之前
             - id: mall-order-service-admin
               uri: ${MALL_ORDER_SERVICE_URI:lb://mall-order-service}
               predicates:
-                - Path=/api/admin/order/**
+                - Path=/api/admin/order/**,/api/admin/coupons/**,/api/admin/seckill/**
 
             # 账单核对入口 → bill-service；比 /api/admin/** 更具体，必须排在 admin 路由之前
             - id: mall-bill-service
@@ -73,13 +73,13 @@ spring:
             - id: mall-payment-service
               uri: ${MALL_PAYMENT_SERVICE_URI:lb://mall-payment-service}
               predicates:
-                - Path=/api/payment-config/**,/api/payment-app/**,/api/payment-channel/**,/api/wx-pay-v2/**,/api/wx-pay/**,/api/ali-pay/**
+                - Path=/api/payment-config/**,/api/payment-app/**,/api/payment-channel/**,/api/stripe-pay/**,/api/paypal-pay/**,/api/yungouos-pay/**,/api/wx-pay-v2/**,/api/wx-pay/**,/api/ali-pay/**
 
-            # 订单域（结算/订单查询/履约）直连 order-service
+            # 订单域（结算/订单查询/履约/优惠券/秒杀）直连 order-service
             - id: mall-order-service
               uri: ${MALL_ORDER_SERVICE_URI:lb://mall-order-service}
               predicates:
-                - Path=/api/checkout/**,/api/order-info/**,/api/order/**
+                - Path=/api/checkout/**,/api/order-info/**,/api/order/**,/api/coupons/**,/api/seckill/**
 
             # 其余业务入口 → user-bff；Outbox 中继与领域扫描在各业务服务内按领域执行
             - id: mall-user-bff

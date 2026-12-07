@@ -44,6 +44,10 @@
 -- Drop tables in dependency-safe order.
 -- 直接 DDL（非 PL/SQL），每条 ; 结尾；使用 IF EXISTS，首次执行及重复执行均不会因表不存在报错。
 -- ----------------------------
+DROP TABLE IF EXISTS t_seckill_order CASCADE;
+DROP TABLE IF EXISTS t_seckill_activity CASCADE;
+DROP TABLE IF EXISTS t_user_coupon CASCADE;
+DROP TABLE IF EXISTS t_coupon_template CASCADE;
 DROP TABLE IF EXISTS t_local_message CASCADE;
 DROP TABLE IF EXISTS t_consumer_dedupe CASCADE;
 DROP TABLE IF EXISTS t_order_request CASCADE;
@@ -96,6 +100,7 @@ CREATE TABLE t_payment_channel
     channel_name         VARCHAR(64)                   NOT NULL,
     channel_code         VARCHAR(32)                   NOT NULL,
     channel_status       VARCHAR(16) DEFAULT 'ENABLED' NOT NULL,
+    deprecated           CHAR(1)     DEFAULT '0'       NOT NULL,
     channel_desc         VARCHAR(255),
     config_params        CLOB,
     appid                VARCHAR(64),
@@ -108,7 +113,15 @@ CREATE TABLE t_payment_channel
     seller_id            VARCHAR(64),
     merchant_private_key CLOB,
     alipay_public_key    CLOB,
-    sort_order           INT         DEFAULT 0         NOT NULL,
+    yungouos_mch_id        VARCHAR(64),
+    yungouos_key           VARCHAR(256),
+    stripe_secret_key      VARCHAR(256),
+    stripe_publishable_key VARCHAR(256),
+    stripe_webhook_secret  VARCHAR(256),
+    paypal_client_id       VARCHAR(256),
+    paypal_client_secret   VARCHAR(256),
+    paypal_webhook_id      VARCHAR(128),
+    sort_order             INT         DEFAULT 0         NOT NULL,
     create_time          TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
     update_time          TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT pk_payment_channel PRIMARY KEY (id),
@@ -122,9 +135,11 @@ ON COLUMN t_payment_channel.id IS '支付渠道ID';
 COMMENT
 ON COLUMN t_payment_channel.channel_name IS '渠道名称，例如微信支付、支付宝';
 COMMENT
-ON COLUMN t_payment_channel.channel_code IS '渠道编码：WXPAY、ALIPAY';
+ON COLUMN t_payment_channel.channel_code IS '渠道编码：STRIPE、APPLE_PAY、GOOGLE_PAY、PAYPAL、YUNGOUOS_WXPAY（已废弃）、YUNGOUOS_ALIPAY（已废弃）、WXPAY（已废弃）、ALIPAY（已废弃）';
 COMMENT
 ON COLUMN t_payment_channel.channel_status IS '渠道状态：ENABLED-启用，DISABLED-禁用';
+COMMENT
+ON COLUMN t_payment_channel.deprecated IS '是否已废弃：0-否，1-是（废弃渠道禁止新下单，仅保留历史订单兼容）';
 COMMENT
 ON COLUMN t_payment_channel.channel_desc IS '渠道描述';
 COMMENT
@@ -149,6 +164,22 @@ COMMENT
 ON COLUMN t_payment_channel.merchant_private_key IS '支付宝应用私钥（base64），ALIPAY渠道使用';
 COMMENT
 ON COLUMN t_payment_channel.alipay_public_key IS '支付宝公钥（base64），ALIPAY渠道使用';
+COMMENT
+ON COLUMN t_payment_channel.yungouos_mch_id IS 'YunGouOS 商户号（微信/支付宝各自独立）';
+COMMENT
+ON COLUMN t_payment_channel.yungouos_key IS 'YunGouOS 商户签名密钥（管理端掩码展示）';
+COMMENT
+ON COLUMN t_payment_channel.stripe_secret_key IS 'Stripe Secret Key（sk_test_.../sk_live_...，管理端掩码展示）';
+COMMENT
+ON COLUMN t_payment_channel.stripe_publishable_key IS 'Stripe Publishable Key（pk_test_.../pk_live_...）';
+COMMENT
+ON COLUMN t_payment_channel.stripe_webhook_secret IS 'Stripe Webhook 签名密钥（whsec_...，管理端掩码展示）';
+COMMENT
+ON COLUMN t_payment_channel.paypal_client_id IS 'PayPal REST API Client ID';
+COMMENT
+ON COLUMN t_payment_channel.paypal_client_secret IS 'PayPal REST API Client Secret（管理端掩码展示）';
+COMMENT
+ON COLUMN t_payment_channel.paypal_webhook_id IS 'PayPal Webhook ID（用于官方验签接口校验回调）';
 COMMENT
 ON COLUMN t_payment_channel.sort_order IS '排序号';
 COMMENT
@@ -257,6 +288,10 @@ CREATE TABLE t_order_info
     payment_type         VARCHAR(20)                     NOT NULL,
     payment_app_id       BIGINT,
     payment_channel_code VARCHAR(32),
+    user_coupon_id       BIGINT,
+    discount_amount      INT         DEFAULT 0           NOT NULL,
+    currency             VARCHAR(8)  DEFAULT 'CNY'       NOT NULL,
+    exchange_rate        DECIMAL(12, 6) DEFAULT 1.000000 NOT NULL,
     version              INT         DEFAULT 0           NOT NULL,
     fence_token          BIGINT      DEFAULT 0           NOT NULL,
     CONSTRAINT pk_order_info PRIMARY KEY (id),
@@ -788,6 +823,7 @@ CREATE TABLE t_refund_order
     refund_type         VARCHAR(32) DEFAULT 'REFUND_ONLY' NOT NULL,
     payment_no          VARCHAR(64),
     refund_amount       INT                               NOT NULL,
+    currency            VARCHAR(8)  DEFAULT 'CNY'         NOT NULL,
     reason              VARCHAR(255)                      NOT NULL,
     status              VARCHAR(32)                       NOT NULL,
     legacy_apply_status VARCHAR(20),
@@ -904,6 +940,7 @@ CREATE TABLE t_payment_order
     code_url             VARCHAR(512),
     request_amount       INT                           NOT NULL,
     paid_amount          INT         DEFAULT 0         NOT NULL,
+    currency             VARCHAR(8)  DEFAULT 'CNY'     NOT NULL,
     refund_frozen_amount INT         DEFAULT 0         NOT NULL,
     refunded_amount      INT         DEFAULT 0         NOT NULL,
     status               VARCHAR(32) DEFAULT 'CREATED' NOT NULL,
@@ -1187,6 +1224,117 @@ COMMENT
 ON COLUMN t_order_shipment.remark IS '备注';
 
 -- ----------------------------
+-- t_coupon_template 优惠券模板表
+-- ----------------------------
+CREATE TABLE t_coupon_template
+(
+    id                  BIGINT IDENTITY(1, 1) NOT NULL,
+    code                VARCHAR(64)                     NOT NULL,
+    name                VARCHAR(128)                    NOT NULL,
+    coupon_type         VARCHAR(32)                     NOT NULL,
+    min_order_amount    INT         DEFAULT 0           NOT NULL,
+    discount_amount     INT         DEFAULT 0           NOT NULL,
+    discount_rate       INT         DEFAULT 100         NOT NULL,
+    max_discount_amount INT,
+    total_quota         INT                             NOT NULL,
+    claimed_count       INT         DEFAULT 0           NOT NULL,
+    per_user_limit      INT         DEFAULT 1           NOT NULL,
+    scope_type          VARCHAR(16) DEFAULT 'ALL'       NOT NULL,
+    scope_ids           VARCHAR(512),
+    start_time          TIMESTAMP                       NOT NULL,
+    end_time            TIMESTAMP                       NOT NULL,
+    status              VARCHAR(16) DEFAULT 'ENABLED'   NOT NULL,
+    create_time         TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    update_time         TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_coupon_template PRIMARY KEY (id),
+    CONSTRAINT uk_coupon_template_code UNIQUE (code)
+);
+CREATE INDEX idx_coupon_tpl_status_time ON t_coupon_template (status, start_time, end_time);
+
+-- ----------------------------
+-- t_user_coupon 用户领券与核销记录表
+-- ----------------------------
+CREATE TABLE t_user_coupon
+(
+    id                  BIGINT IDENTITY(1, 1) NOT NULL,
+    template_id         BIGINT                          NOT NULL,
+    user_id             BIGINT                          NOT NULL,
+    coupon_name         VARCHAR(128)                    NOT NULL,
+    coupon_type         VARCHAR(32)                     NOT NULL,
+    min_order_amount    INT         DEFAULT 0           NOT NULL,
+    discount_amount     INT         DEFAULT 0           NOT NULL,
+    discount_rate       INT         DEFAULT 100         NOT NULL,
+    max_discount_amount INT,
+    scope_type          VARCHAR(16) DEFAULT 'ALL'       NOT NULL,
+    scope_ids           VARCHAR(512),
+    status              VARCHAR(16) DEFAULT 'UNUSED'    NOT NULL,
+    order_no            VARCHAR(50),
+    expire_time         TIMESTAMP                       NOT NULL,
+    claimed_time        TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    used_time           TIMESTAMP,
+    create_time         TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    update_time         TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_user_coupon PRIMARY KEY (id)
+);
+CREATE INDEX idx_user_coupon_user_status ON t_user_coupon (user_id, status);
+CREATE INDEX idx_user_coupon_user_tpl ON t_user_coupon (user_id, template_id);
+CREATE INDEX idx_user_coupon_order_no ON t_user_coupon (order_no);
+
+-- ----------------------------
+-- t_seckill_activity 秒杀活动表
+-- ----------------------------
+CREATE TABLE t_seckill_activity
+(
+    id              BIGINT IDENTITY(1, 1) NOT NULL,
+    title           VARCHAR(128)                    NOT NULL,
+    product_id      BIGINT                          NOT NULL,
+    product_title   VARCHAR(256),
+    sku_spec_text   VARCHAR(256),
+    original_price  INT                             NOT NULL,
+    seckill_price   INT                             NOT NULL,
+    seckill_stock   INT                             NOT NULL,
+    available_stock INT                             NOT NULL,
+    sold_count      INT         DEFAULT 0           NOT NULL,
+    per_user_limit  INT         DEFAULT 1           NOT NULL,
+    start_time      TIMESTAMP                       NOT NULL,
+    end_time        TIMESTAMP                       NOT NULL,
+    status          VARCHAR(16) DEFAULT 'ENABLED'   NOT NULL,
+    create_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    update_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_seckill_activity PRIMARY KEY (id)
+);
+CREATE INDEX idx_seckill_status_time ON t_seckill_activity (status, start_time, end_time);
+
+-- ----------------------------
+-- t_seckill_order 秒杀限购与订单关联表
+-- ----------------------------
+CREATE TABLE t_seckill_order
+(
+    id            BIGINT IDENTITY(1, 1) NOT NULL,
+    activity_id   BIGINT                          NOT NULL,
+    user_id       BIGINT                          NOT NULL,
+    order_no      VARCHAR(50)                     NOT NULL,
+    quantity      INT         DEFAULT 1           NOT NULL,
+    seckill_price INT                             NOT NULL,
+    status        VARCHAR(16) DEFAULT 'CREATED'   NOT NULL,
+    create_time   TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    update_time   TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_seckill_order PRIMARY KEY (id),
+    CONSTRAINT uk_seckill_order_no UNIQUE (order_no)
+);
+CREATE INDEX idx_seckill_order_act_user ON t_seckill_order (activity_id, user_id, status);
+
+-- 演示优惠券模板（满减 + 折扣）
+INSERT INTO t_coupon_template (code, name, coupon_type, min_order_amount, discount_amount, discount_rate,
+                               max_discount_amount, total_quota, claimed_count, per_user_limit, start_time, end_time, status)
+VALUES ('WELCOME10', '新人满50减10元券', 'FULL_REDUCTION', 5000, 1000, 100, NULL, 500, 0, 1,
+        TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2027-12-31 23:59:59', 'ENABLED');
+INSERT INTO t_coupon_template (code, name, coupon_type, min_order_amount, discount_amount, discount_rate,
+                               max_discount_amount, total_quota, claimed_count, per_user_limit, start_time, end_time, status)
+VALUES ('FLASH85', '全场8.5折券（最高减50元）', 'DISCOUNT', 1000, 0, 85, 5000, 200, 0, 1,
+        TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2027-12-31 23:59:59', 'ENABLED');
+
+-- ----------------------------
 -- t_bill_import 账单导入批次表（上传式对账）
 -- 幂等：同渠道同账单日同账单种类唯一、同文件内容(hash)唯一，重复上传不产生新批次。
 -- 账单种类：ALL（含支付+退款+撤销行）/SUCCESS（仅支付成功行）/REFUND（仅退款行），
@@ -1294,6 +1442,8 @@ CREATE TABLE t_bill_record
     trade_status        VARCHAR(32),
     total_amount        INT,
     refund_amount       INT,
+    currency            VARCHAR(8)      DEFAULT 'CNY'    NOT NULL,
+    exchange_rate       DECIMAL(12, 6)  DEFAULT 1.000000 NOT NULL,
     trade_time          TIMESTAMP,
     refund_apply_time   TIMESTAMP,
     refund_success_time TIMESTAMP,
@@ -1328,6 +1478,10 @@ COMMENT
 ON COLUMN t_bill_record.total_amount IS '支付金额(分)，支付行取订单金额';
 COMMENT
 ON COLUMN t_bill_record.refund_amount IS '退款金额(分)，退款行取退款金额绝对值';
+COMMENT
+ON COLUMN t_bill_record.currency IS '账单币种，默认CNY，与订单/支付/退款表币种口径一致';
+COMMENT
+ON COLUMN t_bill_record.exchange_rate IS '对人民币汇率快照，默认1.000000';
 COMMENT
 ON COLUMN t_bill_record.trade_time IS '交易时间';
 COMMENT
@@ -1472,19 +1626,19 @@ DELETE
 FROM t_product_spu
 WHERE title IN ('Java课程', '大数据课程', '前端课程', 'UI课程', '云原生微服务架构实战');
 
-INSERT INTO t_payment_channel (channel_name, channel_code, channel_status, channel_desc, config_params, appid, mch_id,
+INSERT INTO t_payment_channel (channel_name, channel_code, channel_status, deprecated, channel_desc, config_params, appid, mch_id,
                                mch_serial_no, private_key, api_v3_key, partner_key, sort_order, create_time,
                                update_time)
-VALUES ('微信支付', 'WXPAY', 'ENABLED', '微信支付渠道公共配置与商户信息',
+VALUES ('微信支付（直连·已废弃）', 'WXPAY', 'DISABLED', '1', '微信直连支付渠道（已废弃，仅保留历史订单兼容）',
         '{"domain":"https://api.mch.weixin.qq.com","notifyUrl":"https://5834-2409-8a50-3e25-e7f0-ecc6-e42-7b4c-1466.ngrok-free.app"}',
         'wx74862e0dfcf69954', '1558950191', '34345964330B66427E0D3D28826C4993C77E631F',
         '-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDnSAKI8sea8p+d\nOBVPWlZmxqJfPbdhzZxdI5Kx1j5SJNZwXWtr43/giw38pwzSlBI+bubBcYlkFTI0\nguigMZO/yueb1mZChaY/JG1vsT02Ubj0xkVvBwKNbYS48NEpZhK61Mia09R4n1iH\n1vip9kt8J6Zrx+xIqwmuCNWigyivGrvY9AdevCNlNSVdHVOZUJiJ6UGtvVmgZb0u\nRTwBzfkjnwTgEcsrZMmF15nFubFsyJLyF/zY4NhrISc8H/rbjgleqa8ybYL26iTS\ngfPCXe4U9f8fNFF2bSA06GTiB2R93q2B0zHeUYrpgF4XOGlIAqH+Ea4Vn+aOj6I0\npduh03idAgMBAAECggEBAJ+4SB/hYd1szrPZhkXtwhtp87pIObtuLhzYMzdjGFjM\nHdctfMDeNHKSNU+U4bMPFOZO2kcfLF2Ukb5X5WSzuDBMZNRnJOmtuJiEhJsM0JQR\nreREhLDfK3EWAAFkNV4corSpu/vIbEP87zuoRsPBVnHgQ/rM7y1kCORKL5bycwcw\n5BI4xhULKAu14LEcDL3+xDJo39w+WCFlxuP+6Bs7+vIeavs+AC3TJkA4kg2nyWd3\nW07xPjHl64f17icqsFhuFZ+VuSf5CAgQGWDbC7BHqRkDStUDSiiUiFushouKCLdK\nMpA0x4ogb2ZwfZDRhZHiLNAGe4QovYCcXWBydzuT0WECgYEA828Bo1JAHE5kdnsO\nE9+enH/yMcOKTRnuYPiXsFXNvqofc5tZiXJmVE/+EKv7LFmtUA6qqKC7FDek8TpP\nSkfXmSDAgfM6AdzT0YoHH23FRVewnFMEYumtogXsXJTyI5siBSJp16s9Rn/YwESt\nJqjW5+9Ck1dkU+UJCZ4lOw4HeGkCgYEA8zho2BKQTh3P/xcFcoTcunVZpRayVkHM\ng8Ef6RGGo4vM1oshQLvXyPqCmhAIf6j71I9WPqUwjmeGyaR7Hir0dbgTCm2fJPFW\nlxAvgbCISxEPz10RYBcR2umMSlJLfZfhqv1CyfU4vfCTbdOimgsz2039E3oLTbzg\neDe/mdzu2BUCgYEAleKjf4wFLWiXMtxRrqrhXjrpRPrBDPgKbmqh+1DZfawB8YyV\ndKublg4qwNkjrgsJS2G8cleE2M3qIR1l9LaHaSFhZqH79WmigkIaYJ+V9zwm4hm7\neaun3TsIbXjIHmRGbiLiSIiHEgFl0/x1IHiU2fnXZCFLBNzg06ssAVCCCQECgYA1\n4BfxTONkOlxZgAr33BBcySPLWuS0EK0xvjTIVtaBIbWFDJqYEUPyQ/NsFwMa7B6k\nbf/HrqW71ZjYz7Np8k/mR5kIJVIsR71Lhw1O6AC4yBW9dDsmEtYkrLkjuWj5cAxP\n6PvDaqtf/4tYt5l8D+Ezwem+R7l7RcxfNNIfTf4mJQKBgE57dnRx+Ijx7VHjJvjl\nX2jB/VSVGpK5OADykmmZ/wvHPlQcyzd+5kAIoJhSuY48CFeI1DOogR2p01LEFQEL\nj4AI5FqOOQwRJvNmfoKcKwO36tSxSEGSM8POKOsa21PG/gvDpJjVFo2hn5QcMHWn\nz5SjsgA/1YbXejubdLxT/3pl\n-----END PRIVATE KEY-----',
         'UDuLFDcmy5Eb6o0nTNZdu6ek4DDh4K8B', 'T6m9iK73b0kn9g5v426MKfHQH7X8rKwb', 10, CURRENT_TIMESTAMP,
         CURRENT_TIMESTAMP);
 
-INSERT INTO t_payment_channel (channel_name, channel_code, channel_status, channel_desc, config_params, alipay_app_id,
+INSERT INTO t_payment_channel (channel_name, channel_code, channel_status, deprecated, channel_desc, config_params, alipay_app_id,
                                seller_id, merchant_private_key, alipay_public_key, sort_order, create_time, update_time)
-VALUES ('支付宝', 'ALIPAY', 'ENABLED', '支付宝渠道公共配置与商户信息',
+VALUES ('支付宝（直连·已废弃）', 'ALIPAY', 'DISABLED', '1', '支付宝直连渠道（已废弃，仅保留历史订单兼容）',
         '{"gatewayUrl":"https://openapi-sandbox.dl.alipaydev.com/gateway.do","contentKey":"GD8AS9VQy0hZROhMzOARQw==","returnUrl":"http://localhost:8083/#/success","notifyUrl":"http://arhi.nat300.top/api/ali-pay/trade/notify"}',
         '9021000136667568', '2088721034748965',
         'MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCCDhLjo3lEFNcWdMnehWhHPams3KbmxpVJTxmIglvMLt6j207pSlWxSvacT3wFebXW4herg9RWhjTTh7KFwkxRWwzBVfp63YvEUbNsF09X1K6NqT2Kqz/w77l38lhQxpVau8odV3nHR+KhtDD2YJ9z8C2AzJLzKCD5CdK5coP7k+mRx3/mlOEj07oA7H6CrDkm4j4oasqEeLfbyJrXYcpPMi2hIHMXkR21fX5905v9BxwPhkVFsxHOABPYMWu5+uPpjRH1e/HKZpo5sinud05oWI0b1waMRZ9AGUEJnNZ3Yg9b9b2k1ycnCkApzy8cgQOgGhr6Rr9V7ieAsOn0YahLAgMBAAECggEAeImcvjj0GsKJ+zkxJDlXRbgD+7/iPL/O+0wBqUDQ3fSOyyVnBNetho2o9YTBuL1uaIPSVlfvxGXMrkT1k/1aCIkv0Dzk011kvgbPGZ6dHhVz1r4F2PERaTh2GJKXgf4bzSWBlSJPLwEULrU4MBGrl6QCOH7ir9UAgnC1SsW1R8QkCbgXchZkh9s3LddJ0Skb9Qu144yhT3tSxIMDL/ZJqANIR0Smv9tUuP2+DehqBH8OEapW4c00mt7OWT0jQ8H/8BaFV3j0q8SCn3cmKBFeUzh9H2UlHjiVUeF9mRmiEJUK8/N/li/WZbiWwRXOcRlno54+aRbvlwo+A8gWZF2n+QKBgQC6EIONzns/n0wSB87X0ZWUb7Y3Q6aReu/JvFwNuUA1wbS4bw7PTAijvB0daLXke142ujt6tnghyQHQuQU+5xzA5q8Q3Ooy8OZo9YgCRzNmU20CltEWcWijOt7ndCxpEVDeB7dY55yavVI8hgWX5LFI0t4Zwa8u+c+QL9C48DUVNQKBgQCy8DbydcZdRx2XSYZGtd0p+yR6lFucxpIFIYt/CFXcKGLKasF7Yhds5RKderp/I/1WZl0kwpbTv17HuvJqdoDX4qLXhvlh30P9Pbvvk7YhIv9oR9NqRtTTr0E40jALTouAuEaWs1f49C6AfrWJC26jgNHWpdeEkUQ6NN6DaP73fwKBgAsDRTYUfZkDbbY3fheqEQdrIUbeGzLLKvwuyOgLCfDkmTS9ZgwA/RXr4XFHLFTstGPa3ABkYnHletUGznetqDcGsF/4I2iGd6zIs5cm7bTlxTL9CD0i00WuC1l5t9M0MiwiGskJVGyYPhDVAem+oHul931gyGSoZo+rNNhtZ0btAoGAU2gM9K9ZKxl+/YnUARm8YVkjA9Arc8RLRAEC2M+11c0tX1Sroytx59xO9QDD9Yd9CszkFcJuM308XLUTUfSy0e5eIUBU9f3v3xbrhxy/BGsfyifQr/UcNx+1sxqmMl8GP5WlsZEfLHgFRPfK/npJtATTys26y5w6xTbnkTFbx1kCgYB+2wDnTWavXJkQErniXh3ifmC7qLcBNBpSUrI9eAtI4AwqKfBnp7d+wGuh05epecb1gzE76bWPqgIX7N5zmpZaQ/qZL+CgcGpU/7PN/qKGrqa1JEu8ZMaDhFys6MkIpQIGMElgnbM0cXvNrY8ReKvcGGysdtLnIBrp9BXcm+uWSg==',
@@ -1501,6 +1655,79 @@ INSERT INTO t_payment_app (app_name, app_code, app_status, channel_id, app_desc,
 VALUES ('支付宝沙箱默认应用', 'ALIPAY_SANDBOX_DEFAULT', 'ENABLED',
         (SELECT id FROM t_payment_channel WHERE channel_code = 'ALIPAY'), '支付宝沙箱默认应用（商户参数见ALIPAY渠道）',
         20, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+-- Stripe 支付渠道（当前主用渠道，Hosted Checkout Session）
+INSERT INTO t_payment_channel (channel_name, channel_code, channel_status, deprecated, channel_desc, config_params,
+                               stripe_secret_key, stripe_publishable_key, stripe_webhook_secret, sort_order,
+                               create_time, update_time)
+VALUES ('Stripe 支付', 'STRIPE', 'ENABLED', '0', 'Stripe Checkout 在线支付渠道（支持银行卡/支付宝/微信等）',
+        '{"apiBaseUrl":"https://api.stripe.com","currency":"cny","successUrl":"http://localhost:3000/#/orders?stripe_paid=1&orderNo={ORDER_NO}","cancelUrl":"http://localhost:3000/#/orders?stripe_cancel=1&orderNo={ORDER_NO}"}',
+        NULL, NULL, NULL, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+INSERT INTO t_payment_app (app_name, app_code, app_status, channel_id, app_desc, sort_order, create_time, update_time)
+VALUES ('Stripe Checkout 默认应用', 'STRIPE_CHECKOUT_DEFAULT', 'ENABLED',
+        (SELECT id FROM t_payment_channel WHERE channel_code = 'STRIPE'), 'Stripe Checkout 托管收银台默认应用',
+        1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+-- Apple Pay 渠道（经 Stripe Checkout Wallet 结算；可复用 STRIPE 渠道密钥或独立填写）
+INSERT INTO t_payment_channel (channel_name, channel_code, channel_status, deprecated, channel_desc, config_params,
+                               stripe_secret_key, stripe_publishable_key, stripe_webhook_secret, sort_order,
+                               create_time, update_time)
+VALUES ('Apple Pay', 'APPLE_PAY', 'ENABLED', '0', 'Apple Pay 钱包支付（基于 Stripe Checkout，Safari / iOS 设备自动唤起）',
+        '{"apiBaseUrl":"https://api.stripe.com","currency":"usd","successUrl":"http://localhost:3000/#/orders?stripe_paid=1&orderNo={ORDER_NO}","cancelUrl":"http://localhost:3000/#/orders?stripe_cancel=1&orderNo={ORDER_NO}"}',
+        NULL, NULL, NULL, 2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+INSERT INTO t_payment_app (app_name, app_code, app_status, channel_id, app_desc, sort_order, create_time, update_time)
+VALUES ('Apple Pay 默认应用', 'APPLE_PAY_DEFAULT', 'ENABLED',
+        (SELECT id FROM t_payment_channel WHERE channel_code = 'APPLE_PAY'), 'Apple Pay（Stripe Wallet）默认应用',
+        2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+-- Google Pay 渠道（经 Stripe Checkout Wallet 结算；可复用 STRIPE 渠道密钥或独立填写）
+INSERT INTO t_payment_channel (channel_name, channel_code, channel_status, deprecated, channel_desc, config_params,
+                               stripe_secret_key, stripe_publishable_key, stripe_webhook_secret, sort_order,
+                               create_time, update_time)
+VALUES ('Google Pay', 'GOOGLE_PAY', 'ENABLED', '0', 'Google Pay 钱包支付（基于 Stripe Checkout，Chrome / Android 设备自动唤起）',
+        '{"apiBaseUrl":"https://api.stripe.com","currency":"usd","successUrl":"http://localhost:3000/#/orders?stripe_paid=1&orderNo={ORDER_NO}","cancelUrl":"http://localhost:3000/#/orders?stripe_cancel=1&orderNo={ORDER_NO}"}',
+        NULL, NULL, NULL, 3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+INSERT INTO t_payment_app (app_name, app_code, app_status, channel_id, app_desc, sort_order, create_time, update_time)
+VALUES ('Google Pay 默认应用', 'GOOGLE_PAY_DEFAULT', 'ENABLED',
+        (SELECT id FROM t_payment_channel WHERE channel_code = 'GOOGLE_PAY'), 'Google Pay（Stripe Wallet）默认应用',
+        3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+-- PayPal 渠道（原生 PayPal REST API v2 Orders & Captures）
+INSERT INTO t_payment_channel (channel_name, channel_code, channel_status, deprecated, channel_desc, config_params,
+                               paypal_client_id, paypal_client_secret, paypal_webhook_id, sort_order,
+                               create_time, update_time)
+VALUES ('PayPal 支付', 'PAYPAL', 'ENABLED', '0', 'PayPal REST API v2 在线支付渠道（支持沙箱与生产环境）',
+        '{"apiBaseUrl":"https://api-m.sandbox.paypal.com","currency":"USD","returnUrl":"http://localhost:3000/#/orders?paypal_paid=1&orderNo={ORDER_NO}","cancelUrl":"http://localhost:3000/#/orders?paypal_cancel=1&orderNo={ORDER_NO}"}',
+        NULL, NULL, NULL, 4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+INSERT INTO t_payment_app (app_name, app_code, app_status, channel_id, app_desc, sort_order, create_time, update_time)
+VALUES ('PayPal Checkout 默认应用', 'PAYPAL_CHECKOUT_DEFAULT', 'ENABLED',
+        (SELECT id FROM t_payment_channel WHERE channel_code = 'PAYPAL'), 'PayPal Orders v2 默认应用',
+        4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+-- YunGouOS 聚合支付渠道（已废弃，保留历史订单兼容）
+INSERT INTO t_payment_channel (channel_name, channel_code, channel_status, deprecated, channel_desc, config_params,
+                               yungouos_mch_id, yungouos_key, sort_order, create_time, update_time)
+VALUES ('微信支付（YunGouOS·已废弃）', 'YUNGOUOS_WXPAY', 'DISABLED', '1', 'YunGouOS 微信扫码支付渠道（已废弃，仅保留历史订单兼容）',
+        '{"domain":"https://api.yungouos.com","notifyUrl":""}', NULL, NULL, 11, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+INSERT INTO t_payment_channel (channel_name, channel_code, channel_status, deprecated, channel_desc, config_params,
+                               yungouos_mch_id, yungouos_key, sort_order, create_time, update_time)
+VALUES ('支付宝（YunGouOS·已废弃）', 'YUNGOUOS_ALIPAY', 'DISABLED', '1', 'YunGouOS 支付宝扫码支付渠道（已废弃，仅保留历史订单兼容）',
+        '{"domain":"https://api.yungouos.com","notifyUrl":""}', NULL, NULL, 12, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+INSERT INTO t_payment_app (app_name, app_code, app_status, channel_id, app_desc, sort_order, create_time, update_time)
+VALUES ('YunGouOS 微信扫码默认应用', 'YUNGOUOS_WX_NATIVE', 'ENABLED',
+        (SELECT id FROM t_payment_channel WHERE channel_code = 'YUNGOUOS_WXPAY'), 'YunGouOS 微信扫码支付默认应用',
+        11, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+INSERT INTO t_payment_app (app_name, app_code, app_status, channel_id, app_desc, sort_order, create_time, update_time)
+VALUES ('YunGouOS 支付宝扫码默认应用', 'YUNGOUOS_ALI_NATIVE', 'ENABLED',
+        (SELECT id FROM t_payment_channel WHERE channel_code = 'YUNGOUOS_ALIPAY'), 'YunGouOS 支付宝扫码支付默认应用',
+        12, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 
 -- 4 门既有单规格商品：SPU + 默认 SKU + 基础属性
 INSERT INTO t_product_spu (spu_code, title, subtitle, category_name, brand_name, spec_mode, spu_status, min_price, max_price, create_time, update_time)
@@ -8789,6 +9016,48 @@ CREATE TABLE t_cart_item
     CONSTRAINT pk_cart_item PRIMARY KEY (id),
     CONSTRAINT uk_cart_user_product UNIQUE (user_id, product_id)
 );
+
+-- ===============================================================
+-- PART 5  销售统计 CQRS 日聚合读表（t_sales_daily_stat / t_product_sales_daily_stat）
+-- ===============================================================
+
+DROP TABLE IF EXISTS t_sales_daily_stat CASCADE;
+CREATE TABLE t_sales_daily_stat
+(
+    id              BIGINT IDENTITY(1, 1) NOT NULL,
+    stat_date       VARCHAR(16)           NOT NULL,
+    currency        VARCHAR(8)  DEFAULT 'CNY' NOT NULL,
+    total_orders    INT         DEFAULT 0 NOT NULL,
+    paid_orders     INT         DEFAULT 0 NOT NULL,
+    refunded_orders INT         DEFAULT 0 NOT NULL,
+    bad_orders      INT         DEFAULT 0 NOT NULL,
+    gross_revenue   BIGINT      DEFAULT 0 NOT NULL,
+    refunded_amount BIGINT      DEFAULT 0 NOT NULL,
+    net_revenue     BIGINT      DEFAULT 0 NOT NULL,
+    update_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_sales_daily_stat PRIMARY KEY (id),
+    CONSTRAINT uk_sales_daily_date_ccy UNIQUE (stat_date, currency)
+);
+CREATE INDEX idx_sales_daily_stat_date ON t_sales_daily_stat (stat_date);
+
+DROP TABLE IF EXISTS t_product_sales_daily_stat CASCADE;
+CREATE TABLE t_product_sales_daily_stat
+(
+    id              BIGINT IDENTITY(1, 1) NOT NULL,
+    stat_date       VARCHAR(16)           NOT NULL,
+    product_id      BIGINT                NOT NULL,
+    product_title   VARCHAR(256),
+    order_count     INT         DEFAULT 0 NOT NULL,
+    paid_qty        INT         DEFAULT 0 NOT NULL,
+    refunded_qty    INT         DEFAULT 0 NOT NULL,
+    gross_revenue   BIGINT      DEFAULT 0 NOT NULL,
+    refunded_amount BIGINT      DEFAULT 0 NOT NULL,
+    net_revenue     BIGINT      DEFAULT 0 NOT NULL,
+    update_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_product_sales_daily_stat PRIMARY KEY (id),
+    CONSTRAINT uk_prod_sales_daily_date_sku UNIQUE (stat_date, product_id)
+);
+CREATE INDEX idx_prod_sales_daily_date ON t_product_sales_daily_stat (stat_date);
 
 -- 初始化完成后显式提交数据
 COMMIT;

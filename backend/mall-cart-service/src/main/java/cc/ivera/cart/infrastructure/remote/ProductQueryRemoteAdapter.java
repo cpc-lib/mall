@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 商品查询远程适配器：购物车只读取商品快照（标题/价格/库存/状态），不访问商品库。
@@ -34,6 +35,14 @@ public class ProductQueryRemoteAdapter implements ProductQueryApi {
             return List.of();
         }
         return unwrap(client.findByIds(List.copyOf(ids)));
+    }
+
+    @Override
+    public Map<Long, String> findCategoryNames(Collection<Long> spuIds) {
+        if (spuIds == null || spuIds.isEmpty()) {
+            return Map.of();
+        }
+        return unwrap(client.findCategoryNames(List.copyOf(spuIds)));
     }
 
     private <T> T unwrap(R<T> response) {

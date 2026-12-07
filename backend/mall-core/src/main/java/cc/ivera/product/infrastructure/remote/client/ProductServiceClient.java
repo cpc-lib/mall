@@ -14,6 +14,7 @@ import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 商品与库存内部契约客户端：路径与参数对齐 mall-product-service 的 ProductInternalController。
@@ -27,6 +28,9 @@ public interface ProductServiceClient {
 
     @PostMapping("/internal/product/query/batch")
     R<List<Product>> queryBatch(@RequestBody List<Long> ids);
+
+    @PostMapping("/internal/product/query/category-names")
+    R<Map<Long, String>> findCategoryNames(@RequestBody List<Long> spuIds);
 
     @GetMapping("/internal/product/products/page")
     R<PageVO<Product>> page(@RequestParam("page") int page, @RequestParam("size") int size);

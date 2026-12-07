@@ -20,6 +20,7 @@ import org.springframework.stereotype.Component;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 商品服务远程适配器：BFF 与订单/退款/购物车经此调用独立商品服务，
@@ -45,6 +46,14 @@ public class ProductServiceRemoteAdapter implements ProductService, ProductStock
             return List.of();
         }
         return unwrap(client.queryBatch(List.copyOf(ids)));
+    }
+
+    @Override
+    public Map<Long, String> findCategoryNames(Collection<Long> spuIds) {
+        if (spuIds == null || spuIds.isEmpty()) {
+            return Map.of();
+        }
+        return unwrap(client.findCategoryNames(List.copyOf(spuIds)));
     }
 
     @Override

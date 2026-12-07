@@ -83,6 +83,20 @@ public class ProductServiceImpl implements ProductService, ProductQueryApi {
     }
 
     @Override
+    public Map<Long, String> findCategoryNames(Collection<Long> spuIds) {
+        if (spuIds == null || spuIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, String> result = new HashMap<>();
+        for (ProductSpu spu : productSpuRepository.findByIds(spuIds)) {
+            if (spu.getId() != null && spu.getCategoryName() != null && !spu.getCategoryName().isBlank()) {
+                result.put(spu.getId(), spu.getCategoryName());
+            }
+        }
+        return result;
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public Product create(String title, Integer price, Integer stock) {
         if (title == null || title.trim().isEmpty()) throw new BizException("商品名称不能为空");

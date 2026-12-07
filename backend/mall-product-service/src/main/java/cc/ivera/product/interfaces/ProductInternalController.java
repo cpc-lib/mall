@@ -20,6 +20,7 @@ import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 商品与库存服务内部接口：仅服务间调用，路由不经过网关，由内部 Token 认证。
@@ -100,6 +101,11 @@ public class ProductInternalController {
     @PostMapping("/query/batch")
     public R<List<Product>> queryBatch(@RequestBody List<Long> ids) {
         return R.ok(productQueryApi.findByIds(ids));
+    }
+
+    @PostMapping("/query/category-names")
+    public R<Map<Long, String>> queryCategoryNames(@RequestBody List<Long> spuIds) {
+        return R.ok(productQueryApi.findCategoryNames(spuIds));
     }
 
     @PostMapping("/stock/{id}/adjust")

@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 商品服务内部契约客户端：购物车只读取商品快照，不访问商品库。
@@ -23,4 +24,7 @@ public interface ProductQueryFeignClient {
 
     @PostMapping("/internal/product/query/batch")
     R<List<Product>> findByIds(@RequestBody List<Long> ids);
+
+    @PostMapping("/internal/product/query/category-names")
+    R<Map<Long, String>> findCategoryNames(@RequestBody List<Long> spuIds);
 }
