@@ -46,6 +46,13 @@ public enum LocalMessageBizType {
         LatePaymentMessage.class,
         "payment.event.exchange",
         "payment.late"
+    ),
+
+    REFUND_CHANNEL_NOTIFIED(
+        "REFUND_CHANNEL_NOTIFIED",
+        RefundChannelNotifiedMessage.class,
+        "payment.event.exchange",
+        "payment.refund.notified"
     );
 
     private static final Map<String, LocalMessageBizType> BY_TYPE = Collections.unmodifiableMap(

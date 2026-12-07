@@ -18,8 +18,18 @@ public class ChannelPaymentQueryDispatcher implements ChannelPaymentQueryApi {
 
     private final Map<String, ChannelPaymentQueryHandler> handlers;
 
-    public ChannelPaymentQueryDispatcher(@Qualifier("wxChannelPaymentQueryHandler") ChannelPaymentQueryHandler wxHandler, AliPayService aliPayService) {
+    public ChannelPaymentQueryDispatcher(@Qualifier("wxChannelPaymentQueryHandler") ChannelPaymentQueryHandler wxHandler,
+                                         AliPayService aliPayService,
+                                         YunGouOsPayService yunGouOsPayService,
+                                         StripePayService stripePayService,
+                                         PayPalPayService payPalPayService) {
         Map<String, ChannelPaymentQueryHandler> map = new HashMap<>();
+        map.put(PayType.STRIPE.getType(), stripePayService);
+        map.put(PayType.APPLE_PAY.getType(), stripePayService);
+        map.put(PayType.GOOGLE_PAY.getType(), stripePayService);
+        map.put(PayType.PAYPAL.getType(), payPalPayService);
+        map.put(PayType.YUNGOUOS_WXPAY.getType(), yunGouOsPayService);
+        map.put(PayType.YUNGOUOS_ALIPAY.getType(), yunGouOsPayService);
         map.put(PayType.WXPAY.getType(), wxHandler);
         map.put(PayType.ALIPAY.getType(), aliPayService);
         this.handlers = Collections.unmodifiableMap(map);

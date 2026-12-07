@@ -25,6 +25,7 @@ import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.util.Map;
 
+@Deprecated(forRemoval = false)
 @CrossOrigin
 @RestController
 @RequestMapping("/api/ali-pay")

@@ -13,7 +13,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 支付事件拓扑（P4a）：支付成交 / 重复支付 / 晚到支付。
+ * 支付事件拓扑（P4a）：支付成交 / 重复支付 / 晚到支付 / 渠道退款结果通知。
  * 队列统一 MANUAL ACK + Spring Retry，重试耗尽后进入 Failure 队列，Parking Lot 人工隔离。
  * <p>
  * 仅支付、订单、退款三个需要该拓扑的服务通过 {@code payment.event.topology-enabled=true} 开启，
@@ -29,18 +29,22 @@ public class PaymentEventRabbitConfig {
     public static final String PAYMENT_SUCCEEDED_QUEUE = "payment.succeeded.order.queue";
     public static final String DUPLICATE_PAYMENT_QUEUE = "payment.duplicate.refund.queue";
     public static final String LATE_PAYMENT_QUEUE = "payment.late.refund.queue";
+    public static final String REFUND_NOTIFIED_QUEUE = "payment.refund.notified.refund.queue";
 
     public static final String PAYMENT_SUCCEEDED_FAILURE_QUEUE = "payment.succeeded.failure.queue";
     public static final String DUPLICATE_PAYMENT_FAILURE_QUEUE = "payment.duplicate.failure.queue";
     public static final String LATE_PAYMENT_FAILURE_QUEUE = "payment.late.failure.queue";
+    public static final String REFUND_NOTIFIED_FAILURE_QUEUE = "payment.refund.notified.failure.queue";
     public static final String PAYMENT_EVENT_PARKING_LOT_QUEUE = "payment.event.parking.queue";
 
     public static final String PAYMENT_SUCCEEDED_ROUTING_KEY = "payment.succeeded";
     public static final String DUPLICATE_PAYMENT_ROUTING_KEY = "payment.duplicate";
     public static final String LATE_PAYMENT_ROUTING_KEY = "payment.late";
+    public static final String REFUND_NOTIFIED_ROUTING_KEY = "payment.refund.notified";
     public static final String PAYMENT_SUCCEEDED_FAILURE_ROUTING_KEY = "payment.succeeded.failure";
     public static final String DUPLICATE_PAYMENT_FAILURE_ROUTING_KEY = "payment.duplicate.failure";
     public static final String LATE_PAYMENT_FAILURE_ROUTING_KEY = "payment.late.failure";
+    public static final String REFUND_NOTIFIED_FAILURE_ROUTING_KEY = "payment.refund.notified.failure";
     public static final String PAYMENT_EVENT_PARKING_LOT_ROUTING_KEY = "payment.parking";
 
     @Bean(name = "paymentEventExchange")
@@ -66,6 +70,29 @@ public class PaymentEventRabbitConfig {
     @Bean(name = "latePaymentQueue")
     public Queue latePaymentQueue() {
         return eventQueue(LATE_PAYMENT_QUEUE, LATE_PAYMENT_FAILURE_ROUTING_KEY);
+    }
+
+    @Bean(name = "refundNotifiedQueue")
+    public Queue refundNotifiedQueue() {
+        return eventQueue(REFUND_NOTIFIED_QUEUE, REFUND_NOTIFIED_FAILURE_ROUTING_KEY);
+    }
+
+    @Bean(name = "refundNotifiedFailureQueue")
+    public Queue refundNotifiedFailureQueue() {
+        return new Queue(REFUND_NOTIFIED_FAILURE_QUEUE, true);
+    }
+
+    @Bean
+    public Binding refundNotifiedBinding(@Qualifier("refundNotifiedQueue") Queue refundNotifiedQueue,
+                                         @Qualifier("paymentEventExchange") DirectExchange paymentEventExchange) {
+        return BindingBuilder.bind(refundNotifiedQueue).to(paymentEventExchange).with(REFUND_NOTIFIED_ROUTING_KEY);
+    }
+
+    @Bean
+    public Binding refundNotifiedFailureBinding(@Qualifier("refundNotifiedFailureQueue") Queue refundNotifiedFailureQueue,
+                                                @Qualifier("paymentEventFailureExchange") DirectExchange paymentEventFailureExchange) {
+        return BindingBuilder.bind(refundNotifiedFailureQueue).to(paymentEventFailureExchange)
+            .with(REFUND_NOTIFIED_FAILURE_ROUTING_KEY);
     }
 
     @Bean(name = "paymentSucceededFailureQueue")

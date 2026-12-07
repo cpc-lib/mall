@@ -27,6 +27,11 @@ public class PaymentChannelPO extends BaseEntity {
     private String channelStatus;
 
     /**
+     * 是否已废弃：0-否，1-是
+     */
+    private String deprecated;
+
+    /**
      * 渠道描述
      */
     private String channelDesc;
@@ -89,6 +94,28 @@ public class PaymentChannelPO extends BaseEntity {
      * 支付宝公钥（base64）
      */
     private String alipayPublicKey;
+
+    // ========== YunGouOS 商户信息 ==========
+
+    private String yungouosMchId;
+
+    private String yungouosKey;
+
+    // ========== Stripe 商户信息 ==========
+
+    private String stripeSecretKey;
+
+    private String stripePublishableKey;
+
+    private String stripeWebhookSecret;
+
+    // ========== PayPal 商户信息 ==========
+
+    private String paypalClientId;
+
+    private String paypalClientSecret;
+
+    private String paypalWebhookId;
 
     /**
      * 排序号

@@ -76,9 +76,6 @@ public interface PaymentServiceFeignClient {
     R<List<ChannelRefundSyncResult>> queryOrderRefundsForSync(@PathVariable("orderNo") String orderNo,
                                                               @RequestParam("channel") String channel);
 
-    @PostMapping("/internal/payment/channel-refunds/notify")
-    R<ChannelRefundSyncResult> processRefundNotify(@RequestBody Map<String, Object> bodyMap);
-
     @PostMapping("/internal/payment/config/reload")
     R<Object> reloadConfigs();
 

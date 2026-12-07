@@ -20,6 +20,7 @@ public final class PaymentChannelPOConverter {
         po.setChannelName(domain.getChannelName());
         po.setChannelCode(domain.getChannelCode());
         po.setChannelStatus(domain.getChannelStatus());
+        po.setDeprecated(domain.getDeprecated());
         po.setChannelDesc(domain.getChannelDesc());
         po.setConfigParams(domain.getConfigParams());
         po.setAppid(domain.getAppid());
@@ -32,6 +33,14 @@ public final class PaymentChannelPOConverter {
         po.setSellerId(domain.getSellerId());
         po.setMerchantPrivateKey(domain.getMerchantPrivateKey());
         po.setAlipayPublicKey(domain.getAlipayPublicKey());
+        po.setYungouosMchId(domain.getYungouosMchId());
+        po.setYungouosKey(domain.getYungouosKey());
+        po.setStripeSecretKey(domain.getStripeSecretKey());
+        po.setStripePublishableKey(domain.getStripePublishableKey());
+        po.setStripeWebhookSecret(domain.getStripeWebhookSecret());
+        po.setPaypalClientId(domain.getPaypalClientId());
+        po.setPaypalClientSecret(domain.getPaypalClientSecret());
+        po.setPaypalWebhookId(domain.getPaypalWebhookId());
         po.setSortOrder(domain.getSortOrder());
         po.setCreateTime(domain.getCreateTime());
         po.setUpdateTime(domain.getUpdateTime());
@@ -47,6 +56,7 @@ public final class PaymentChannelPOConverter {
         domain.setChannelName(po.getChannelName());
         domain.setChannelCode(po.getChannelCode());
         domain.setChannelStatus(po.getChannelStatus());
+        domain.setDeprecated(po.getDeprecated());
         domain.setChannelDesc(po.getChannelDesc());
         domain.setConfigParams(po.getConfigParams());
         domain.setAppid(po.getAppid());
@@ -59,6 +69,14 @@ public final class PaymentChannelPOConverter {
         domain.setSellerId(po.getSellerId());
         domain.setMerchantPrivateKey(po.getMerchantPrivateKey());
         domain.setAlipayPublicKey(po.getAlipayPublicKey());
+        domain.setYungouosMchId(po.getYungouosMchId());
+        domain.setYungouosKey(po.getYungouosKey());
+        domain.setStripeSecretKey(po.getStripeSecretKey());
+        domain.setStripePublishableKey(po.getStripePublishableKey());
+        domain.setStripeWebhookSecret(po.getStripeWebhookSecret());
+        domain.setPaypalClientId(po.getPaypalClientId());
+        domain.setPaypalClientSecret(po.getPaypalClientSecret());
+        domain.setPaypalWebhookId(po.getPaypalWebhookId());
         domain.setSortOrder(po.getSortOrder());
         domain.setCreateTime(po.getCreateTime());
         domain.setUpdateTime(po.getUpdateTime());

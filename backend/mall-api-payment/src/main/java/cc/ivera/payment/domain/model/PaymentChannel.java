@@ -29,6 +29,11 @@ public class PaymentChannel {
     private String channelStatus;
 
     /**
+     * 是否已废弃：0-否，1-是（废弃渠道禁止新下单，仅保留历史订单兼容）
+     */
+    private String deprecated;
+
+    /**
      * 渠道描述
      */
     private String channelDesc;
@@ -92,6 +97,52 @@ public class PaymentChannel {
      */
     private String alipayPublicKey;
 
+    // ========== YunGouOS 商户信息（YUNGOUOS_WXPAY / YUNGOUOS_ALIPAY 渠道） ==========
+
+    /**
+     * YunGouOS 商户号
+     */
+    private String yungouosMchId;
+
+    /**
+     * YunGouOS 商户签名密钥
+     */
+    private String yungouosKey;
+
+    // ========== Stripe 商户信息（STRIPE 渠道） ==========
+
+    /**
+     * Stripe Secret Key（sk_test_.../sk_live_...）
+     */
+    private String stripeSecretKey;
+
+    /**
+     * Stripe Publishable Key（pk_test_.../pk_live_...）
+     */
+    private String stripePublishableKey;
+
+    /**
+     * Stripe Webhook 签名密钥（whsec_...）
+     */
+    private String stripeWebhookSecret;
+
+    // ========== PayPal 商户信息（PAYPAL 渠道） ==========
+
+    /**
+     * PayPal REST API Client ID
+     */
+    private String paypalClientId;
+
+    /**
+     * PayPal REST API Client Secret
+     */
+    private String paypalClientSecret;
+
+    /**
+     * PayPal Webhook ID
+     */
+    private String paypalWebhookId;
+
     /**
      * 排序号
      */
@@ -100,4 +151,8 @@ public class PaymentChannel {
     private Date createTime;
 
     private Date updateTime;
+
+    public boolean isDeprecatedChannel() {
+        return "1".equals(deprecated);
+    }
 }

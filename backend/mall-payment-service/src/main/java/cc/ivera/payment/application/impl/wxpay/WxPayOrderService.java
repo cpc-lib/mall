@@ -42,6 +42,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
+@Deprecated(forRemoval = false)
 @Service
 @Slf4j
 public class WxPayOrderService implements WxPayOrderFacade {

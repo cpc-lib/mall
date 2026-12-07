@@ -28,6 +28,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+@Deprecated(forRemoval = false)
 @CrossOrigin //跨域
 @RestController
 @RequestMapping("/api/wx-pay-v2")

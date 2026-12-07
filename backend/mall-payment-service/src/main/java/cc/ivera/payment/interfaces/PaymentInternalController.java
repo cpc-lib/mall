@@ -1,5 +1,6 @@
 package cc.ivera.payment.interfaces;
 
+import cc.ivera.api.payment.PaymentChannelBillApi;
 import cc.ivera.api.payment.PaymentChannelRefundApi;
 import cc.ivera.api.payment.PaymentCheckoutApi;
 import cc.ivera.api.payment.PaymentOrderCommandApi;
@@ -7,17 +8,22 @@ import cc.ivera.api.payment.PaymentOrderQueryApi;
 import cc.ivera.payment.application.ChannelOrderStatusApi;
 import cc.ivera.payment.application.ChannelPaymentQueryApi;
 import cc.ivera.payment.application.PaymentSuccessService;
+import cc.ivera.payment.application.dto.ChannelBillPullResultDTO;
 import cc.ivera.payment.application.dto.ChannelOrderQueryVO;
 import cc.ivera.payment.application.dto.ChannelRefundCommand;
 import cc.ivera.payment.application.dto.ChannelRefundQuery;
 import cc.ivera.payment.application.dto.ChannelRefundResult;
 import cc.ivera.payment.application.dto.ChannelRefundStatus;
 import cc.ivera.payment.application.dto.ChannelRefundSyncResult;
+import cc.ivera.payment.application.dto.InternalChannelBillPullRequest;
 import cc.ivera.payment.application.dto.InternalChannelRequest;
 import cc.ivera.payment.application.dto.InternalOrderNosRequest;
 import cc.ivera.payment.application.dto.InternalPaidTimeRangeRequest;
 import cc.ivera.payment.application.dto.InternalPaymentSuccessRequest;
+import cc.ivera.payment.application.dto.PayPalPayVO;
+import cc.ivera.payment.application.dto.StripePayVO;
 import cc.ivera.payment.application.dto.WxPayNativeVO;
+import cc.ivera.payment.application.dto.YunGouOsPayVO;
 import cc.ivera.payment.domain.gateway.PaymentConfigGateway;
 import cc.ivera.payment.domain.model.PaymentAppConfig;
 import cc.ivera.payment.domain.model.PaymentOrder;
@@ -51,6 +57,8 @@ public class PaymentInternalController {
 
     private final PaymentCheckoutApi paymentCheckoutApi;
 
+    private final PaymentChannelBillApi paymentChannelBillApi;
+
     public PaymentInternalController(PaymentOrderQueryApi paymentOrderQueryApi,
                                      PaymentOrderCommandApi paymentOrderCommandApi,
                                      PaymentChannelRefundApi paymentChannelRefundApi,
@@ -58,7 +66,8 @@ public class PaymentInternalController {
                                      PaymentSuccessService paymentSuccessService,
                                      ChannelPaymentQueryApi channelPaymentQueryApi,
                                      ChannelOrderStatusApi channelOrderStatusApi,
-                                     PaymentCheckoutApi paymentCheckoutApi) {
+                                     PaymentCheckoutApi paymentCheckoutApi,
+                                     PaymentChannelBillApi paymentChannelBillApi) {
         this.paymentOrderQueryApi = paymentOrderQueryApi;
         this.paymentOrderCommandApi = paymentOrderCommandApi;
         this.paymentChannelRefundApi = paymentChannelRefundApi;
@@ -67,6 +76,7 @@ public class PaymentInternalController {
         this.channelPaymentQueryApi = channelPaymentQueryApi;
         this.channelOrderStatusApi = channelOrderStatusApi;
         this.paymentCheckoutApi = paymentCheckoutApi;
+        this.paymentChannelBillApi = paymentChannelBillApi;
     }
 
     @GetMapping("/orders/{paymentNo}")
@@ -146,11 +156,6 @@ public class PaymentInternalController {
         return R.ok(paymentChannelRefundApi.queryOrderRefundsForSync(orderNo, channel));
     }
 
-    @PostMapping("/channel-refunds/notify")
-    public R<ChannelRefundSyncResult> processRefundNotify(@RequestBody Map<String, Object> bodyMap) {
-        return R.ok(paymentChannelRefundApi.processRefundNotify(bodyMap));
-    }
-
     @PostMapping("/config/reload")
     public R<?> reloadConfigs() {
         paymentConfigGateway.reloadConfigs();
@@ -222,5 +227,26 @@ public class PaymentInternalController {
     @PostMapping("/checkout/wxpay/{orderNo}")
     public R<WxPayNativeVO> createWxPayNative(@PathVariable String orderNo) {
         return R.ok(paymentCheckoutApi.createWxPayNative(orderNo));
+    }
+
+    @PostMapping("/checkout/stripe/{orderNo}")
+    public R<StripePayVO> createStripeCheckout(@PathVariable String orderNo) {
+        return R.ok(paymentCheckoutApi.createStripeCheckout(orderNo));
+    }
+
+    @PostMapping("/checkout/paypal/{orderNo}")
+    public R<PayPalPayVO> createPayPalOrder(@PathVariable String orderNo) {
+        return R.ok(paymentCheckoutApi.createPayPalOrder(orderNo));
+    }
+
+    @PostMapping("/channel-bills/pull")
+    public R<ChannelBillPullResultDTO> pullChannelBill(@RequestBody InternalChannelBillPullRequest request) {
+        return R.ok(paymentChannelBillApi.pullChannelBill(request.getChannelCode(), request.getBillDate()));
+    }
+
+    @PostMapping("/checkout/yungouos-native/{orderNo}")
+    public R<YunGouOsPayVO> createYunGouOsNative(@PathVariable String orderNo,
+                                                 @RequestParam(required = false) String channelCode) {
+        return R.ok(paymentCheckoutApi.createYunGouOsNative(orderNo, channelCode));
     }
 }

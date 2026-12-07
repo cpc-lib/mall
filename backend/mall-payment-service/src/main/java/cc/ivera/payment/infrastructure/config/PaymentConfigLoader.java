@@ -153,6 +153,29 @@ public class PaymentConfigLoader implements PaymentConfigGateway {
         config.setAlipayPublicKey(channel.getAlipayPublicKey());
         config.setAlipayNotifyUrl(channelConfig.get("notifyUrl"));
 
+        // 废弃标记与 YunGouOS 商户信息
+        config.setDeprecated(channel.isDeprecatedChannel());
+        config.setYungouosMchId(channel.getYungouosMchId());
+        config.setYungouosKey(channel.getYungouosKey());
+
+        // Stripe 商户信息与公共参数
+        config.setStripeSecretKey(channel.getStripeSecretKey());
+        config.setStripePublishableKey(channel.getStripePublishableKey());
+        config.setStripeWebhookSecret(channel.getStripeWebhookSecret());
+        config.setStripeApiBaseUrl(channelConfig.get("apiBaseUrl"));
+        config.setStripeCurrency(channelConfig.get("currency"));
+        config.setStripeSuccessUrl(channelConfig.get("successUrl"));
+        config.setStripeCancelUrl(channelConfig.get("cancelUrl"));
+
+        // PayPal 商户信息与公共参数
+        config.setPaypalClientId(channel.getPaypalClientId());
+        config.setPaypalClientSecret(channel.getPaypalClientSecret());
+        config.setPaypalWebhookId(channel.getPaypalWebhookId());
+        config.setPaypalApiBaseUrl(channelConfig.get("apiBaseUrl"));
+        config.setPaypalCurrency(channelConfig.get("currency"));
+        config.setPaypalReturnUrl(channelConfig.get("returnUrl"));
+        config.setPaypalCancelUrl(channelConfig.get("cancelUrl"));
+
         return config;
     }
 

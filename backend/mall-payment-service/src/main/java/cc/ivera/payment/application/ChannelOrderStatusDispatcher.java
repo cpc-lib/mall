@@ -19,8 +19,18 @@ public class ChannelOrderStatusDispatcher implements ChannelOrderStatusApi {
 
     private final Map<String, Consumer<String>> handlers;
 
-    public ChannelOrderStatusDispatcher(WxPayOrderFacade wxPayOrderFacade, AliPayService aliPayService) {
+    public ChannelOrderStatusDispatcher(WxPayOrderFacade wxPayOrderFacade,
+                                        AliPayService aliPayService,
+                                        YunGouOsPayService yunGouOsPayService,
+                                        StripePayService stripePayService,
+                                        PayPalPayService payPalPayService) {
         Map<String, Consumer<String>> map = new HashMap<>();
+        map.put(PayType.STRIPE.getType(), stripePayService::checkOrderStatus);
+        map.put(PayType.APPLE_PAY.getType(), stripePayService::checkOrderStatus);
+        map.put(PayType.GOOGLE_PAY.getType(), stripePayService::checkOrderStatus);
+        map.put(PayType.PAYPAL.getType(), payPalPayService::checkOrderStatus);
+        map.put(PayType.YUNGOUOS_WXPAY.getType(), yunGouOsPayService::checkOrderStatus);
+        map.put(PayType.YUNGOUOS_ALIPAY.getType(), yunGouOsPayService::checkOrderStatus);
         map.put(PayType.WXPAY.getType(), wxPayOrderFacade::checkOrderStatus);
         map.put(PayType.ALIPAY.getType(), aliPayService::checkOrderStatus);
         this.handlers = Collections.unmodifiableMap(map);

@@ -27,10 +27,11 @@ public class LocalMessage extends BaseEntity {
     public static final String BIZ_TYPE_PAYMENT_SUCCEEDED = "PAYMENT_SUCCEEDED"; // 支付成交事件
     public static final String BIZ_TYPE_DUPLICATE_PAYMENT_DETECTED = "DUPLICATE_PAYMENT_DETECTED"; // 重复支付事件
     public static final String BIZ_TYPE_PAYMENT_LATE_ARRIVED = "PAYMENT_LATE_ARRIVED"; // 晚到支付事件
+    public static final String BIZ_TYPE_REFUND_CHANNEL_NOTIFIED = "REFUND_CHANNEL_NOTIFIED"; // 渠道退款结果通知事件
 
     /**
      * 业务类型：ORDER_CLOSE-延迟关单，REFUND_SYNC-退款状态同步，PAYMENT_SUCCEEDED-支付成交，
-     * DUPLICATE_PAYMENT_DETECTED-重复支付，PAYMENT_LATE_ARRIVED-晚到支付
+     * DUPLICATE_PAYMENT_DETECTED-重复支付，PAYMENT_LATE_ARRIVED-晚到支付，REFUND_CHANNEL_NOTIFIED-渠道退款结果通知
      */
     private String bizType;
 

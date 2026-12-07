@@ -11,8 +11,24 @@ import java.util.Map;
  */
 public interface PaymentConfigGateway {
 
+    String CHANNEL_STRIPE = "STRIPE";
+
+    String CHANNEL_APPLE_PAY = "APPLE_PAY";
+
+    String CHANNEL_GOOGLE_PAY = "GOOGLE_PAY";
+
+    String CHANNEL_PAYPAL = "PAYPAL";
+
+    @Deprecated(forRemoval = false)
+    String CHANNEL_YUNGOUOS_WXPAY = "YUNGOUOS_WXPAY";
+
+    @Deprecated(forRemoval = false)
+    String CHANNEL_YUNGOUOS_ALIPAY = "YUNGOUOS_ALIPAY";
+
+    @Deprecated(forRemoval = false)
     String CHANNEL_WXPAY = "WXPAY";
 
+    @Deprecated(forRemoval = false)
     String CHANNEL_ALIPAY = "ALIPAY";
 
     /**

@@ -27,6 +27,7 @@ import jakarta.validation.constraints.Size;
 /**
  * 缺陷没有主动查询机制 都是采用微信通知来修改订单的状态 退款单的状态
  */
+@Deprecated(forRemoval = false)
 @CrossOrigin //跨域
 @RestController
 @RequestMapping("/api/wx-pay")

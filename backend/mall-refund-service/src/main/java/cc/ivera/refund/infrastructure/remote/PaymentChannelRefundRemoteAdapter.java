@@ -10,7 +10,6 @@ import cc.ivera.refund.infrastructure.remote.client.PaymentServiceFeignClient;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
-import java.util.Map;
 
 /**
  * 渠道退款远程适配器：退款上下文只通过契约触达支付服务，不引用支付渠道实现。
@@ -43,10 +42,5 @@ public class PaymentChannelRefundRemoteAdapter extends AbstractRefundRemoteAdapt
     @Override
     public List<ChannelRefundSyncResult> queryOrderRefundsForSync(String orderNo, String channel) {
         return unwrap(client.queryOrderRefundsForSync(orderNo, channel));
-    }
-
-    @Override
-    public ChannelRefundSyncResult processRefundNotify(Map<String, Object> bodyMap) {
-        return unwrap(client.processRefundNotify(bodyMap));
     }
 }

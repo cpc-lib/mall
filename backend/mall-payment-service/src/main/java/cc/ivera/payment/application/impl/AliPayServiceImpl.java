@@ -37,6 +37,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 @Service
+@Deprecated(forRemoval = false)
 @Slf4j
 public class AliPayServiceImpl implements AliPayService {
 

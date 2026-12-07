@@ -85,6 +85,9 @@ public class PaymentChannelServiceImpl implements PaymentChannelService {
         if (channel == null) {
             throw new BizException("支付渠道不存在");
         }
+        if (channel.isDeprecatedChannel() && ENABLED.equals(status)) {
+            throw new BizException("已废弃的支付渠道禁止重新启用");
+        }
         channel.setChannelStatus(status);
         paymentChannelRepository.update(channel);
         return maskSecrets(paymentChannelRepository.findById(id));
@@ -125,7 +128,9 @@ public class PaymentChannelServiceImpl implements PaymentChannelService {
     private void copyRequestToEntity(PaymentChannelRequest request, PaymentChannel channel) {
         channel.setChannelName(request.getChannelName().trim());
         channel.setChannelCode(request.getChannelCode().trim());
-        channel.setChannelStatus(defaultStatus(request.getChannelStatus()));
+        String deprecatedFlag = resolveDeprecated(request.getDeprecated(), channel.getDeprecated());
+        channel.setDeprecated(deprecatedFlag);
+        channel.setChannelStatus("1".equals(deprecatedFlag) ? DISABLED : defaultStatus(request.getChannelStatus()));
         channel.setChannelDesc(trimToNull(request.getChannelDesc()));
         channel.setConfigParams(trimToNull(request.getConfigParams()));
         // 微信商户信息
@@ -140,7 +145,29 @@ public class PaymentChannelServiceImpl implements PaymentChannelService {
         channel.setSellerId(trimToNull(request.getSellerId()));
         channel.setMerchantPrivateKey(keepIfMasked(request.getMerchantPrivateKey(), channel.getMerchantPrivateKey()));
         channel.setAlipayPublicKey(trimToNull(request.getAlipayPublicKey()));
+        // YunGouOS 商户信息
+        channel.setYungouosMchId(trimToNull(request.getYungouosMchId()));
+        channel.setYungouosKey(keepIfMasked(request.getYungouosKey(), channel.getYungouosKey()));
+        // Stripe 商户信息
+        channel.setStripeSecretKey(keepIfMasked(request.getStripeSecretKey(), channel.getStripeSecretKey()));
+        channel.setStripePublishableKey(trimToNull(request.getStripePublishableKey()));
+        channel.setStripeWebhookSecret(keepIfMasked(request.getStripeWebhookSecret(), channel.getStripeWebhookSecret()));
+        // PayPal 商户信息
+        channel.setPaypalClientId(trimToNull(request.getPaypalClientId()));
+        channel.setPaypalClientSecret(keepIfMasked(request.getPaypalClientSecret(), channel.getPaypalClientSecret()));
+        channel.setPaypalWebhookId(trimToNull(request.getPaypalWebhookId()));
         channel.setSortOrder(request.getSortOrder() == null ? 0 : request.getSortOrder());
+    }
+
+    private String resolveDeprecated(String requested, String current) {
+        if (!StringUtils.hasText(requested)) {
+            return "1".equals(current) ? "1" : "0";
+        }
+        String trimmed = requested.trim();
+        if (!"0".equals(trimmed) && !"1".equals(trimmed)) {
+            throw new BizException("废弃标记只能是0或1");
+        }
+        return trimmed;
     }
 
     private String defaultStatus(String status) {
@@ -185,6 +212,10 @@ public class PaymentChannelServiceImpl implements PaymentChannelService {
         channel.setApiV3Key(mask(channel.getApiV3Key()));
         channel.setPartnerKey(mask(channel.getPartnerKey()));
         channel.setMerchantPrivateKey(mask(channel.getMerchantPrivateKey()));
+        channel.setYungouosKey(mask(channel.getYungouosKey()));
+        channel.setStripeSecretKey(mask(channel.getStripeSecretKey()));
+        channel.setStripeWebhookSecret(mask(channel.getStripeWebhookSecret()));
+        channel.setPaypalClientSecret(mask(channel.getPaypalClientSecret()));
         return channel;
     }
 
