@@ -30,6 +30,12 @@ public interface BillReconcileService {
     BillImport uploadBill(MultipartFile file, String billDate, String billType);
 
     /**
+     * 主动从指定支付渠道（STRIPE / APPLE_PAY / GOOGLE_PAY / PAYPAL / ALIPAY / WXPAY）
+     * 拉取指定自然日的支付与退款交易记录，入库 t_bill_record 并立即执行双向逐笔对账。
+     */
+    BillImport pullAndReconcile(String channelCode, String billDate);
+
+    /**
      * 对已导入批次重新触发对账；已对账(RECONCILED)批次直接返回现有结果（幂等）。
      */
     BillImport reconcileByImportNo(String importNo);

@@ -4,6 +4,7 @@ import cc.ivera.shared.infrastructure.po.BaseEntity;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.util.Date;
 
 /**
@@ -63,6 +64,16 @@ public class BillRecordPO extends BaseEntity {
      * 退款金额(分)，退款行取退款金额绝对值
      */
     private Integer refundAmount;
+
+    /**
+     * 账单币种，默认 CNY
+     */
+    private String currency;
+
+    /**
+     * 对人民币汇率快照，默认 1.000000
+     */
+    private BigDecimal exchangeRate;
 
     /**
      * 交易时间

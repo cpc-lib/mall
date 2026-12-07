@@ -27,6 +27,8 @@ public final class BillRecordPOConverter {
         po.setTradeStatus(domain.getTradeStatus());
         po.setTotalAmount(domain.getTotalAmount());
         po.setRefundAmount(domain.getRefundAmount());
+        po.setCurrency(domain.getCurrency());
+        po.setExchangeRate(domain.getExchangeRate());
         po.setTradeTime(domain.getTradeTime());
         po.setRefundApplyTime(domain.getRefundApplyTime());
         po.setRefundSuccessTime(domain.getRefundSuccessTime());
@@ -52,6 +54,8 @@ public final class BillRecordPOConverter {
         domain.setTradeStatus(po.getTradeStatus());
         domain.setTotalAmount(po.getTotalAmount());
         domain.setRefundAmount(po.getRefundAmount());
+        domain.setCurrency(po.getCurrency());
+        domain.setExchangeRate(po.getExchangeRate());
         domain.setTradeTime(po.getTradeTime());
         domain.setRefundApplyTime(po.getRefundApplyTime());
         domain.setRefundSuccessTime(po.getRefundSuccessTime());

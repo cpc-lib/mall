@@ -2,6 +2,7 @@ package cc.ivera.bill.domain.model;
 
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.util.Date;
 
 /**
@@ -62,6 +63,16 @@ public class BillRecord {
      * 退款金额(分)，退款行取退款金额绝对值
      */
     private Integer refundAmount;
+
+    /**
+     * 账单币种，默认 CNY
+     */
+    private String currency;
+
+    /**
+     * 对人民币汇率快照，默认 1.000000
+     */
+    private BigDecimal exchangeRate;
 
     /**
      * 交易时间

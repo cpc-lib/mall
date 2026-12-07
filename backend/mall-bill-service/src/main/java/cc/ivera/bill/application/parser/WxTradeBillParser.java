@@ -272,6 +272,9 @@ public final class WxTradeBillParser {
         record.setBillDate(billDate);
         record.setTradeTime(tradeTime);
         record.setRawLine(rawLine);
+        // 微信交易账单币种固定为人民币，汇率快照为 1
+        record.setCurrency("CNY");
+        record.setExchangeRate(BigDecimal.ONE);
 
         boolean filled = refundRow
             ? fillRefundRecord(record, fields, headerIndex, tradeStatus)

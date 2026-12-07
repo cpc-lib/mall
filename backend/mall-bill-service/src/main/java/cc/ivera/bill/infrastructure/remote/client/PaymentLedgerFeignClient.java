@@ -1,6 +1,8 @@
 package cc.ivera.bill.infrastructure.remote.client;
 
 import cc.ivera.infra.feign.InternalFeignConfiguration;
+import cc.ivera.payment.application.dto.ChannelBillPullResultDTO;
+import cc.ivera.payment.application.dto.InternalChannelBillPullRequest;
 import cc.ivera.payment.application.dto.InternalOrderNosRequest;
 import cc.ivera.payment.application.dto.InternalPaidTimeRangeRequest;
 import cc.ivera.payment.domain.model.PaymentOrder;
@@ -43,4 +45,7 @@ public interface PaymentLedgerFeignClient {
 
     @GetMapping("/internal/payment/orders/{orderNo}/has-successful-payment")
     R<Boolean> hasSuccessfulPayment(@PathVariable("orderNo") String orderNo);
+
+    @PostMapping("/internal/payment/channel-bills/pull")
+    R<ChannelBillPullResultDTO> pullChannelBill(@RequestBody InternalChannelBillPullRequest request);
 }

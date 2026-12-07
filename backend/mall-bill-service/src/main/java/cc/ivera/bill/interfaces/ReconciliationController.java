@@ -1,9 +1,11 @@
 package cc.ivera.bill.interfaces;
 
 import cc.ivera.bill.application.BillReconcileService;
+import cc.ivera.bill.application.MultiChannelAutoReconcileService;
 import cc.ivera.bill.domain.model.BillImport;
 import cc.ivera.bill.domain.model.BillReconcileDiscrepancy;
 import cc.ivera.bill.domain.model.BillRecord;
+import cc.ivera.bill.application.dto.PullChannelBillRequest;
 import cc.ivera.bill.application.dto.ResolveDiscrepancyRequest;
 import cc.ivera.bill.application.vo.BillDiscrepancyVO;
 import cc.ivera.bill.application.vo.BillImportVO;
@@ -31,15 +33,43 @@ import java.util.List;
 public class ReconciliationController {
 
     private final BillReconcileService billReconcileService;
+    private final MultiChannelAutoReconcileService autoReconcileService;
 
-    public ReconciliationController(BillReconcileService billReconcileService) {
+    public ReconciliationController(BillReconcileService billReconcileService, MultiChannelAutoReconcileService autoReconcileService) {
         this.billReconcileService = billReconcileService;
+        this.autoReconcileService = autoReconcileService;
+    }
+
+    @PostMapping("/bill/auto-run")
+    public R<List<java.util.Map<String, Object>>> autoRunAllChannels(
+        @RequestParam(value = "billDate", required = false) String billDate) {
+        List<java.util.Map<String, Object>> outcomes = autoReconcileService.runForDate(billDate);
+        return R.ok(outcomes).setMessage("多渠道自动对账执行完成");
     }
 
     /**
      * 上传微信交易账单文件并自动对账。
      * 同文件重复上传幂等返回原批次；同账单日重复上传被拒绝。
      */
+    @PostMapping("/bill/pull")
+    public R<BillImportVO> pullChannelBill(@RequestBody @Valid PullChannelBillRequest request) {
+        BillImport billImport = billReconcileService.pullAndReconcile(
+            request.getChannelCode(), request.getBillDate());
+        return R.ok(BillImportVO.from(billImport)).setMessage("渠道账单拉取并对账完成");
+    }
+
+    @GetMapping("/channels")
+    public R<List<java.util.Map<String, String>>> supportedChannels() {
+        return R.ok(List.of(
+            java.util.Map.of("code", "STRIPE", "name", "Stripe"),
+            java.util.Map.of("code", "APPLE_PAY", "name", "Apple Pay (Stripe)"),
+            java.util.Map.of("code", "GOOGLE_PAY", "name", "Google Pay (Stripe)"),
+            java.util.Map.of("code", "PAYPAL", "name", "PayPal"),
+            java.util.Map.of("code", "ALIPAY", "name", "支付宝"),
+            java.util.Map.of("code", "WXPAY", "name", "微信支付")
+        ));
+    }
+
     @PostMapping("/bill/upload")
     public R<BillImportVO> uploadBill(
         @RequestParam("file") MultipartFile file,

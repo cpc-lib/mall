@@ -18,7 +18,10 @@ import cc.ivera.bill.domain.repository.BillRecordRepository;
 import cc.ivera.payment.domain.enums.PaymentOrderStatus;
 import cc.ivera.payment.domain.enums.wxpay.WxTradeState;
 import cc.ivera.payment.domain.model.PaymentOrder;
+import cc.ivera.api.payment.PaymentChannelBillApi;
 import cc.ivera.api.payment.PaymentOrderQueryApi;
+import cc.ivera.payment.application.dto.ChannelBillPullResultDTO;
+import cc.ivera.payment.application.dto.ChannelBillRecordDTO;
 import cc.ivera.refund.domain.enums.RefundOrderStatus;
 import cc.ivera.refund.domain.model.RefundOrder;
 import cc.ivera.api.refund.RefundLedgerQueryApi;
@@ -36,6 +39,7 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
@@ -72,9 +76,13 @@ public class BillReconcileServiceImpl implements BillReconcileService {
 
     private static final String CHANNEL_WXPAY = "WXPAY";
 
+    private static final Set<String> SUPPORTED_PULL_CHANNELS = Set.of(
+        "STRIPE", "APPLE_PAY", "GOOGLE_PAY", "PAYPAL", "ALIPAY", "WXPAY"
+    );
+
     private static final String BILL_CATEGORY_TRADE = "tradebill";
 
-    private static final String LOCK_KEY_PREFIX = "bill-reconcile:WXPAY:";
+    private static final String LOCK_KEY_PREFIX = "bill-reconcile:";
 
     private static final long LOCK_WAIT_MILLIS = 5000L;
 
@@ -92,6 +100,8 @@ public class BillReconcileServiceImpl implements BillReconcileService {
 
     private final RefundLedgerQueryApi refundOrderRepository;
 
+    private final PaymentChannelBillApi paymentChannelBillApi;
+
     private final DistributedLockTemplate lockTemplate;
 
     private final TransactionTemplate transactionTemplate;
@@ -107,11 +117,27 @@ public class BillReconcileServiceImpl implements BillReconcileService {
         DistributedLockTemplate lockTemplate,
         TransactionTemplate transactionTemplate
     ) {
+        this(billImportRepository, billRecordRepository, discrepancyRepository,
+            paymentOrderRepository, refundOrderRepository, null, lockTemplate, transactionTemplate);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public BillReconcileServiceImpl(
+        BillImportRepository billImportRepository,
+        BillRecordRepository billRecordRepository,
+        BillReconcileDiscrepancyRepository discrepancyRepository,
+        PaymentOrderQueryApi paymentOrderRepository,
+        RefundLedgerQueryApi refundOrderRepository,
+        PaymentChannelBillApi paymentChannelBillApi,
+        DistributedLockTemplate lockTemplate,
+        TransactionTemplate transactionTemplate
+    ) {
         this.billImportRepository = billImportRepository;
         this.billRecordRepository = billRecordRepository;
         this.discrepancyRepository = discrepancyRepository;
         this.paymentOrderRepository = paymentOrderRepository;
         this.refundOrderRepository = refundOrderRepository;
+        this.paymentChannelBillApi = paymentChannelBillApi;
         this.lockTemplate = lockTemplate;
         this.transactionTemplate = transactionTemplate;
     }
@@ -160,16 +186,140 @@ public class BillReconcileServiceImpl implements BillReconcileService {
         BillKind billKind = BillKind.of(parsed.getBillKind());
 
         // 同账单日 + 账单种类幂等校验（锁外快速拒绝）
-        assertBillDateKindNotExists(normalizedDate, billKind);
+        assertBillDateKindNotExists(CHANNEL_WXPAY, normalizedDate, billKind);
 
         try {
-            return lockTemplate.execute(LOCK_KEY_PREFIX + normalizedDate, LOCK_WAIT_MILLIS,
+            return lockTemplate.execute(lockKey(CHANNEL_WXPAY, normalizedDate), LOCK_WAIT_MILLIS,
                 () -> doUploadInLock(file.getOriginalFilename(), normalizedDate, fileHash, billKind, parsed));
         } catch (BizException e) {
             if (Objects.equals("系统繁忙，请勿重复提交", e.getMessage())) {
                 throw new BizException("该账单正在对账处理中或已处理完成，请勿重复提交");
             }
             throw e;
+        }
+    }
+
+    @Override
+    public BillImport pullAndReconcile(String channelCode, String billDate) {
+        if (paymentChannelBillApi == null) {
+            throw new BizException("渠道对账单拉取服务未初始化");
+        }
+        if (!StringUtils.hasText(channelCode)) {
+            throw new BizException("支付渠道编码不能为空");
+        }
+        String normalizedChannel = channelCode.trim().toUpperCase(Locale.ROOT);
+        if (!SUPPORTED_PULL_CHANNELS.contains(normalizedChannel)) {
+            throw new BizException("暂不支持该支付渠道拉单对账：" + normalizedChannel);
+        }
+        validateBillDate(billDate);
+        String normalizedDate = billDate.trim();
+        assertBillDateKindNotExists(normalizedChannel, normalizedDate, BillKind.ALL);
+
+        ChannelBillPullResultDTO pulled = paymentChannelBillApi.pullChannelBill(normalizedChannel, normalizedDate);
+        List<ChannelBillRecordDTO> dtoList = pulled == null || pulled.getRecords() == null
+            ? Collections.emptyList()
+            : pulled.getRecords();
+
+        List<BillRecord> payRecords = new ArrayList<>();
+        List<BillRecord> refundRecords = new ArrayList<>();
+        for (ChannelBillRecordDTO dto : dtoList) {
+            BillRecord record = convertPulledRecord(normalizedChannel, normalizedDate, dto);
+            if (BillRecordType.REFUND.getType().equals(record.getRecordType())) {
+                refundRecords.add(record);
+            } else {
+                payRecords.add(record);
+            }
+        }
+        String sourceLabel = (pulled != null && StringUtils.hasText(pulled.getSourceLabel()))
+            ? pulled.getSourceLabel()
+            : ("API_PULL:" + normalizedChannel + ":" + normalizedDate);
+        String hashSeed = sourceLabel + ":" + payRecords.size() + ":" + refundRecords.size() + ":" + System.nanoTime();
+        String fileHash = sha256Hex(hashSeed.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        try {
+            return lockTemplate.execute(lockKey(normalizedChannel, normalizedDate), LOCK_WAIT_MILLIS, () -> {
+                assertBillDateKindNotExists(normalizedChannel, normalizedDate, BillKind.ALL);
+                BillImport billImport = new BillImport();
+                billImport.setImportNo(generateImportNo());
+                billImport.setChannelCode(normalizedChannel);
+                billImport.setBillType(BillType.TRADE.getType());
+                billImport.setBillKind(BillKind.ALL.getType());
+                billImport.setBillDate(normalizedDate);
+                billImport.setFileName(sourceLabel);
+                billImport.setFileHash(fileHash);
+                billImport.setTotalRecordCount(payRecords.size() + refundRecords.size());
+                billImport.setPayRecordCount(payRecords.size());
+                billImport.setRefundRecordCount(refundRecords.size());
+                billImport.setBadLineCount(0);
+                billImport.setMatchedCount(0);
+                billImport.setDiscrepancyCount(0);
+                billImport.setStatus(BillImportStatus.IMPORTED.getType());
+
+                transactionTemplate.executeWithoutResult(status -> {
+                    billImportRepository.save(billImport);
+                    List<BillRecord> all = new ArrayList<>(payRecords.size() + refundRecords.size());
+                    all.addAll(payRecords);
+                    all.addAll(refundRecords);
+                    for (BillRecord record : all) {
+                        record.setImportId(billImport.getId());
+                    }
+                    if (!all.isEmpty()) {
+                        billRecordRepository.saveBatch(all);
+                    }
+                });
+
+                try {
+                    reconcile(billImport.getId());
+                } catch (Exception e) {
+                    markFailed(billImport.getId(), e);
+                    throw e instanceof BizException ? (BizException) e
+                        : new BizException("渠道账单对账处理失败：" + e.getMessage(), e);
+                }
+                return billImportRepository.findById(billImport.getId());
+            });
+        } catch (BizException e) {
+            if (Objects.equals("系统繁忙，请勿重复提交", e.getMessage())) {
+                throw new BizException("该渠道账单正在对账处理中或已处理完成，请勿重复提交");
+            }
+            throw e;
+        }
+    }
+
+    private BillRecord convertPulledRecord(String channelCode, String billDate, ChannelBillRecordDTO dto) {
+        BillRecord r = new BillRecord();
+        r.setChannelCode(channelCode);
+        r.setBillDate(billDate);
+        boolean isRefund = BillRecordType.REFUND.getType().equalsIgnoreCase(dto.getRecordType());
+        r.setRecordType(isRefund ? BillRecordType.REFUND.getType() : BillRecordType.PAY.getType());
+        r.setTradeType(isRefund ? "REFUND" : channelCode);
+        r.setTradeTime(parseTradeTime(dto.getTradeTime()));
+        r.setBizNo(isRefund
+            ? (StringUtils.hasText(dto.getRefundNo()) ? dto.getRefundNo() : dto.getChannelRefundNo())
+            : dto.getOrderNo());
+        r.setChannelSerialNo(isRefund
+            ? (StringUtils.hasText(dto.getChannelRefundNo()) ? dto.getChannelRefundNo() : dto.getChannelOrderNo())
+            : dto.getChannelOrderNo());
+        r.setTradeStatus(StringUtils.hasText(dto.getTradeStatus())
+            ? dto.getTradeStatus()
+            : (isRefund ? "REFUND" : "SUCCESS"));
+        r.setTotalAmount(dto.getTotalAmount() == null ? 0 : dto.getTotalAmount());
+        r.setRefundAmount(dto.getRefundAmount() == null ? 0 : dto.getRefundAmount());
+        r.setRawLine(dto.getRawLine());
+        r.setCurrency("CNY");
+        r.setExchangeRate(BigDecimal.ONE);
+        return r;
+    }
+
+    private Date parseTradeTime(String text) {
+        if (!StringUtils.hasText(text)) {
+            return null;
+        }
+        try {
+            java.time.LocalDateTime ldt = java.time.LocalDateTime.parse(
+                text.trim(), java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+            return Date.from(ldt.atZone(BILL_ZONE).toInstant());
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -180,7 +330,7 @@ public class BillReconcileServiceImpl implements BillReconcileService {
         if (byHash != null) {
             return byHash;
         }
-        assertBillDateKindNotExists(billDate, billKind);
+        assertBillDateKindNotExists(CHANNEL_WXPAY, billDate, billKind);
 
         BillImport billImport = new BillImport();
         billImport.setImportNo(generateImportNo());
@@ -232,7 +382,7 @@ public class BillReconcileServiceImpl implements BillReconcileService {
             return billImport;
         }
         try {
-            return lockTemplate.execute(LOCK_KEY_PREFIX + billImport.getBillDate(),
+            return lockTemplate.execute(lockKey(resolveChannelCode(billImport), billImport.getBillDate()),
                 LOCK_WAIT_MILLIS, () -> {
                     BillImport locked = billImportRepository.findById(billImport.getId());
                     if (BillImportStatus.RECONCILED.getType().equals(locked.getStatus())) {
@@ -317,8 +467,9 @@ public class BillReconcileServiceImpl implements BillReconcileService {
         Set<String> billSerialNos = payRecords.stream().map(BillRecord::getChannelSerialNo)
             .filter(StringUtils::hasText).collect(Collectors.toSet());
 
-        List<PaymentOrder> byOrders = paymentOrderRepository.listByChannelAndOrderNos(CHANNEL_WXPAY, billOrderNos);
-        List<PaymentOrder> bySerials = paymentOrderRepository.listByChannelAndChannelOrderNos(CHANNEL_WXPAY, billSerialNos);
+        String channelCode = resolveChannelCode(billImport);
+        List<PaymentOrder> byOrders = paymentOrderRepository.listByChannelAndOrderNos(channelCode, billOrderNos);
+        List<PaymentOrder> bySerials = paymentOrderRepository.listByChannelAndChannelOrderNos(channelCode, billSerialNos);
         Map<String, List<PaymentOrder>> localByOrder = byOrders.stream()
             .collect(Collectors.groupingBy(PaymentOrder::getOrderNo));
         Map<String, List<PaymentOrder>> localBySerial = bySerials.stream()
@@ -397,7 +548,7 @@ public class BillReconcileServiceImpl implements BillReconcileService {
         Date dayStart = atStartOfDay(billImport.getBillDate());
         Date dayEnd = atStartOfNextDay(billImport.getBillDate());
         List<PaymentOrder> localDayPayments = paymentOrderRepository.listSuccessByChannelAndPaidTimeRange(
-            CHANNEL_WXPAY, dayStart, dayEnd);
+            channelCode, dayStart, dayEnd);
         Map<String, Long> localSerialCounts = localDayPayments.stream()
             .filter(p -> StringUtils.hasText(p.getChannelOrderNo()))
             .collect(Collectors.groupingBy(PaymentOrder::getChannelOrderNo, Collectors.counting()));
@@ -473,9 +624,10 @@ public class BillReconcileServiceImpl implements BillReconcileService {
             }
         }
 
+        String channelCode = resolveChannelCode(billImport);
         Date dayStart = atStartOfDay(billImport.getBillDate());
         Date dayEnd = atStartOfNextDay(billImport.getBillDate());
-        for (RefundOrder refund : listLocalWxSuccessRefunds(dayStart, dayEnd)) {
+        for (RefundOrder refund : listLocalChannelSuccessRefunds(channelCode, dayStart, dayEnd)) {
             if (!billRefundNos.contains(refund.getRefundNo())) {
                 discrepancies.add(withLocalRefund(buildDiscrepancy(billImport, BillDiscrepancyType.REFUND_LOCAL_ONLY,
                     BillRecordType.REFUND, refund.getRefundNo(), null,
@@ -510,7 +662,7 @@ public class BillReconcileServiceImpl implements BillReconcileService {
         return payment.getPaidAmount() != null ? payment.getPaidAmount() : payment.getRequestAmount();
     }
 
-    private List<RefundOrder> listLocalWxSuccessRefunds(Date dayStart, Date dayEnd) {
+    private List<RefundOrder> listLocalChannelSuccessRefunds(String channelCode, Date dayStart, Date dayEnd) {
         List<RefundOrder> successRefunds = refundOrderRepository.listSuccessBySuccessTimeRange(dayStart, dayEnd);
         Set<String> paymentNos = successRefunds.stream().map(RefundOrder::getPaymentNo)
             .filter(StringUtils::hasText).collect(Collectors.toSet());
@@ -519,7 +671,7 @@ public class BillReconcileServiceImpl implements BillReconcileService {
         return successRefunds.stream()
             .filter(r -> {
                 PaymentOrder payment = payments.get(r.getPaymentNo());
-                return payment != null && CHANNEL_WXPAY.equals(payment.getChannel());
+                return payment != null && channelCode.equals(payment.getChannel());
             })
             .collect(Collectors.toList());
     }
@@ -647,13 +799,14 @@ public class BillReconcileServiceImpl implements BillReconcileService {
         long channelRefundCount = checkRefund ? channelSummary.getRefundCount() : 0L;
         long channelRefundAmount = checkRefund ? channelSummary.getRefundAmount() : 0L;
 
+        String channelCode = resolveChannelCode(billImport);
         Date dayStart = atStartOfDay(billImport.getBillDate());
         Date dayEnd = atStartOfNextDay(billImport.getBillDate());
         List<PaymentOrder> localPays = checkPay
-            ? paymentOrderRepository.listSuccessByChannelAndPaidTimeRange(CHANNEL_WXPAY, dayStart, dayEnd)
+            ? paymentOrderRepository.listSuccessByChannelAndPaidTimeRange(channelCode, dayStart, dayEnd)
             : Collections.emptyList();
         List<RefundOrder> localRefunds = checkRefund
-            ? listLocalWxSuccessRefunds(dayStart, dayEnd) : Collections.emptyList();
+            ? listLocalChannelSuccessRefunds(channelCode, dayStart, dayEnd) : Collections.emptyList();
 
         long localPayAmount = localPays.stream().map(PaymentOrder::getPaidAmount)
             .filter(Objects::nonNull).mapToLong(Integer::longValue).sum();
@@ -714,8 +867,10 @@ public class BillReconcileServiceImpl implements BillReconcileService {
             discrepancy.getChannelSerialNo());
         drilldown.setChannelRecords(matchedChannelRecords);
 
+        BillImport billImport = discrepancy.getImportId() == null ? null : billImportRepository.findById(discrepancy.getImportId());
+        String channelCode = resolveChannelCode(billImport);
         List<BillLedgerSnapshot> localLedgers = BillRecordType.PAY.getType().equals(discrepancy.getBizType())
-            ? loadPaymentDrilldown(discrepancy)
+            ? loadPaymentDrilldown(channelCode, discrepancy)
             : loadRefundDrilldown(discrepancy);
         drilldown.setLocalLedgers(localLedgers);
 
@@ -725,7 +880,7 @@ public class BillReconcileServiceImpl implements BillReconcileService {
         return drilldown;
     }
 
-    private List<BillLedgerSnapshot> loadPaymentDrilldown(BillReconcileDiscrepancy discrepancy) {
+    private List<BillLedgerSnapshot> loadPaymentDrilldown(String channelCode, BillReconcileDiscrepancy discrepancy) {
         Map<String, PaymentOrder> candidates = new LinkedHashMap<>();
         if (StringUtils.hasText(discrepancy.getLocalLedgerNo())) {
             addPaymentCandidate(candidates, paymentOrderRepository.findByPaymentNo(discrepancy.getLocalLedgerNo()));
@@ -734,7 +889,7 @@ public class BillReconcileServiceImpl implements BillReconcileService {
         addText(serialNos, discrepancy.getLocalSerialNo());
         addText(serialNos, discrepancy.getChannelSerialNo());
         if (!serialNos.isEmpty()) {
-            for (PaymentOrder payment : paymentOrderRepository.listByChannelAndChannelOrderNos(CHANNEL_WXPAY, serialNos)) {
+            for (PaymentOrder payment : paymentOrderRepository.listByChannelAndChannelOrderNos(channelCode, serialNos)) {
                 addPaymentCandidate(candidates, payment);
             }
         }
@@ -742,7 +897,7 @@ public class BillReconcileServiceImpl implements BillReconcileService {
         addText(orderNos, discrepancy.getLocalBizNo());
         addText(orderNos, discrepancy.getBizNo());
         if (!orderNos.isEmpty()) {
-            for (PaymentOrder payment : paymentOrderRepository.listByChannelAndOrderNos(CHANNEL_WXPAY, orderNos)) {
+            for (PaymentOrder payment : paymentOrderRepository.listByChannelAndOrderNos(channelCode, orderNos)) {
                 addPaymentCandidate(candidates, payment);
             }
         }
@@ -945,24 +1100,34 @@ public class BillReconcileServiceImpl implements BillReconcileService {
      * 同种类已存在 → 拒绝；ALL 与 SUCCESS/REFUND 互斥（ALL 已含全部记录）；
      * SUCCESS 与 REFUND 可并存（分别覆盖支付、退款方向）。
      */
-    private void assertBillDateKindNotExists(String billDate, BillKind billKind) {
+    private void assertBillDateKindNotExists(String channelCode, String billDate, BillKind billKind) {
         List<BillImport> sameDate = billImportRepository.listByChannelDate(
-            CHANNEL_WXPAY, BillType.TRADE.getType(), billDate);
+            channelCode, BillType.TRADE.getType(), billDate);
         if (sameDate.isEmpty()) {
             return;
         }
         for (BillImport existing : sameDate) {
             BillKind existingKind = BillKind.of(existing.getBillKind());
             if (existingKind == billKind) {
-                throw new BizException("账单日 " + billDate + " 的" + billKind.getDescription()
-                    + "已上传（批次 " + existing.getImportNo() + "），同一账单日同种类账单不可重复上传");
+                throw new BizException("渠道 " + channelCode + " 账单日 " + billDate + " 的" + billKind.getDescription()
+                    + "已导入（批次 " + existing.getImportNo() + "），同一渠道同账单日不可重复导入");
             }
             if (billKind == BillKind.ALL || existingKind == BillKind.ALL) {
-                throw new BizException("账单日 " + billDate + " 已存在" + existingKind.getDescription()
+                throw new BizException("渠道 " + channelCode + " 账单日 " + billDate + " 已存在" + existingKind.getDescription()
                     + "批次 " + existing.getImportNo() + "：ALL 全部账单包含支付与退款全部记录，"
-                    + "与支付成功账单/退款账单不可重复上传同一账单日");
+                    + "与支付成功账单/退款账单不可重复导入同一账单日");
             }
         }
+    }
+
+    private String resolveChannelCode(BillImport billImport) {
+        return (billImport != null && StringUtils.hasText(billImport.getChannelCode()))
+            ? billImport.getChannelCode().trim().toUpperCase(Locale.ROOT)
+            : CHANNEL_WXPAY;
+    }
+
+    private String lockKey(String channelCode, String billDate) {
+        return LOCK_KEY_PREFIX + channelCode + ":" + billDate;
     }
 
     private List<BillRecord> filterByType(List<BillRecord> records, BillRecordType type) {
