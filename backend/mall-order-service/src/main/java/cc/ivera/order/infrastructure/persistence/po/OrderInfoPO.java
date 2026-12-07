@@ -58,6 +58,14 @@ public class OrderInfoPO extends BaseEntity {
 
     private String paymentChannelCode;//支付渠道编码
 
+    private Long userCouponId;//使用的用户优惠券ID
+
+    private Integer discountAmount;//优惠抵扣金额(分)
+
+    private String currency;//结算币种（ISO 4217，默认 CNY）
+
+    private java.math.BigDecimal exchangeRate;//下单汇率快照（相对基准币种）
+
     @Version
     private Integer version;//乐观锁版本号
 

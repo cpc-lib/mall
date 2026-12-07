@@ -127,6 +127,10 @@ order:
     retention-days: 30 # 成功终态实例保留天数
     clean-scan-ms: 600000 # 历史清理扫描周期，默认 10 分钟
 
+seckill:
+  async-order:
+    enabled: ${SECKILL_ASYNC_ORDER_ENABLED:true} # 秒杀异步下单开关：true=预扣后投递 MQ 异步建单；false=回退同步建单
+
 logistics:
   mock:
     advance-ms: 15000

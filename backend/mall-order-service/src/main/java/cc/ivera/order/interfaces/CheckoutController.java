@@ -9,8 +9,11 @@ import cc.ivera.order.application.vo.OrderDetailVO;
 import cc.ivera.payment.application.ChannelPaymentQueryApi;
 import cc.ivera.payment.application.dto.AlipayVO;
 import cc.ivera.payment.application.dto.ChannelOrderQueryVO;
+import cc.ivera.payment.application.dto.PayPalPayVO;
 import cc.ivera.payment.application.dto.PayQueryVO;
+import cc.ivera.payment.application.dto.StripePayVO;
 import cc.ivera.payment.application.dto.WxPayNativeVO;
+import cc.ivera.payment.application.dto.YunGouOsPayVO;
 import cc.ivera.shared.domain.exception.BizException;
 import cc.ivera.shared.security.AuthContext;
 import cc.ivera.shared.web.PageVO;
@@ -55,6 +58,7 @@ public class CheckoutController {
         return R.ok(checkoutService.getOrder(AuthContext.userId(), orderNo));
     }
 
+    @Deprecated(forRemoval = false)
     @PostMapping("/orders/{orderNo}/alipay")
     public R<AlipayVO> alipay(@PathVariable String orderNo) {
         OrderDetailVO d = checkoutService.getOrder(AuthContext.userId(), orderNo);
@@ -65,11 +69,35 @@ public class CheckoutController {
         return R.ok(vo);
     }
 
+    @Deprecated(forRemoval = false)
     @PostMapping("/orders/{orderNo}/wxpay")
     public R<WxPayNativeVO> wxpay(@PathVariable String orderNo) {
         OrderDetailVO d = checkoutService.getOrder(AuthContext.userId(), orderNo);
         ensurePayable(d.getOrder());
         return R.ok(paymentCheckoutApi.createWxPayNative(orderNo));
+    }
+
+    @PostMapping("/orders/{orderNo}/stripe-pay")
+    public R<StripePayVO> stripePay(@PathVariable String orderNo) {
+        OrderDetailVO d = checkoutService.getOrder(AuthContext.userId(), orderNo);
+        ensurePayable(d.getOrder());
+        return R.ok(paymentCheckoutApi.createStripeCheckout(orderNo));
+    }
+
+    @PostMapping("/orders/{orderNo}/paypal-pay")
+    public R<PayPalPayVO> paypalPay(@PathVariable String orderNo) {
+        OrderDetailVO d = checkoutService.getOrder(AuthContext.userId(), orderNo);
+        ensurePayable(d.getOrder());
+        return R.ok(paymentCheckoutApi.createPayPalOrder(orderNo));
+    }
+
+    @Deprecated(forRemoval = false)
+    @PostMapping("/orders/{orderNo}/yungouos-pay")
+    public R<YunGouOsPayVO> yungouosPay(@PathVariable String orderNo,
+                                        @RequestParam(required = false) String channelCode) {
+        OrderDetailVO d = checkoutService.getOrder(AuthContext.userId(), orderNo);
+        ensurePayable(d.getOrder());
+        return R.ok(paymentCheckoutApi.createYunGouOsNative(orderNo, channelCode));
     }
 
     /**

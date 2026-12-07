@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cc.ivera.order.infrastructure.persistence.mapper.CouponMapper">
+
+  <sql id="templateCols">
+    id, code, name, coupon_type as couponType, min_order_amount as minOrderAmount,
+    discount_amount as discountAmount, discount_rate as discountRate,
+    max_discount_amount as maxDiscountAmount, total_quota as totalQuota,
+    claimed_count as claimedCount, per_user_limit as perUserLimit,
+    scope_type as scopeType, scope_ids as scopeIds,
+    start_time as startTime, end_time as endTime, status,
+    create_time as createTime, update_time as updateTime
+  </sql>
+
+  <sql id="userCouponCols">
+    id, template_id as templateId, user_id as userId, coupon_name as couponName,
+    coupon_type as couponType, min_order_amount as minOrderAmount,
+    discount_amount as discountAmount, discount_rate as discountRate,
+    max_discount_amount as maxDiscountAmount,
+    scope_type as scopeType, scope_ids as scopeIds,
+    status, order_no as orderNo,
+    expire_time as expireTime, claimed_time as claimedTime, used_time as usedTime,
+    create_time as createTime, update_time as updateTime
+  </sql>
+
+  <insert id="insertTemplate" useGeneratedKeys="true" keyProperty="id">
+    insert into t_coupon_template (
+      code, name, coupon_type, min_order_amount, discount_amount, discount_rate,
+      max_discount_amount, total_quota, claimed_count, per_user_limit,
+      scope_type, scope_ids, start_time, end_time, status
+    ) values (
+      #{code}, #{name}, #{couponType}, #{minOrderAmount}, #{discountAmount}, #{discountRate},
+      #{maxDiscountAmount}, #{totalQuota}, #{claimedCount}, #{perUserLimit},
+      #{scopeType}, #{scopeIds}, #{startTime}, #{endTime}, #{status}
+    )
+  </insert>
+
+  <select id="selectTemplateById" resultType="cc.ivera.order.domain.model.CouponTemplate">
+    select <include refid="templateCols"/>
+    from t_coupon_template
+    where id = #{id}
+  </select>
+
+  <select id="selectTemplateByCode" resultType="cc.ivera.order.domain.model.CouponTemplate">
+    select <include refid="templateCols"/>
+    from t_coupon_template
+    where code = #{code}
+  </select>
+
+  <select id="selectTemplatesPage" resultType="cc.ivera.order.domain.model.CouponTemplate">
+    select <include refid="templateCols"/>
+    from t_coupon_template
+    <where>
+      <if test="status != null and status != ''">
+        and status = #{status}
+      </if>
+    </where>
+    order by create_time desc, id desc
+    limit #{limit} offset #{offset}
+  </select>
+
+  <select id="countTemplates" resultType="java.lang.Long">
+    select count(*)
+    from t_coupon_template
+    <where>
+      <if test="status != null and status != ''">
+        and status = #{status}
+      </if>
+    </where>
+  </select>
+
+  <select id="selectClaimableTemplates" resultType="cc.ivera.order.domain.model.CouponTemplate">
+    select <include refid="templateCols"/>
+    from t_coupon_template
+    where status = 'ENABLED'
+      and end_time &gt;= #{now}
+    order by create_time desc, id desc
+  </select>
+
+  <update id="updateTemplateStatus">
+    update t_coupon_template
+    set status = #{status}, update_time = CURRENT_TIMESTAMP
+    where id = #{id}
+  </update>
+
+  <!-- CAS 领券扣配额：防超发 -->
+  <update id="casIncrementClaimedCount">
+    update t_coupon_template
+    set claimed_count = claimed_count + 1, update_time = CURRENT_TIMESTAMP
+    where id = #{templateId}
+      and status = 'ENABLED'
+      and claimed_count &lt; total_quota
+  </update>
+
+  <insert id="insertUserCoupon" useGeneratedKeys="true" keyProperty="id">
+    insert into t_user_coupon (
+      template_id, user_id, coupon_name, coupon_type, min_order_amount,
+      discount_amount, discount_rate, max_discount_amount, scope_type, scope_ids, status,
+      order_no, expire_time
+    ) values (
+      #{templateId}, #{userId}, #{couponName}, #{couponType}, #{minOrderAmount},
+      #{discountAmount}, #{discountRate}, #{maxDiscountAmount}, #{scopeType}, #{scopeIds}, #{status},
+      #{orderNo}, #{expireTime}
+    )
+  </insert>
+
+  <select id="selectUserCouponById" resultType="cc.ivera.order.domain.model.UserCoupon">
+    select <include refid="userCouponCols"/>
+    from t_user_coupon
+    where id = #{id}
+  </select>
+
+  <select id="countUserClaimedByTemplate" resultType="java.lang.Long">
+    select count(*)
+    from t_user_coupon
+    where user_id = #{userId} and template_id = #{templateId}
+  </select>
+
+  <select id="selectUserCoupons" resultType="cc.ivera.order.domain.model.UserCoupon">
+    select <include refid="userCouponCols"/>
+    from t_user_coupon
+    where user_id = #{userId}
+    <if test="status != null and status != ''">
+      and status = #{status}
+    </if>
+    order by create_time desc, id desc
+  </select>
+
+  <!-- CAS 核销优惠券：防止同一优惠券并发用于多笔订单 -->
+  <update id="casMarkCouponUsed">
+    update t_user_coupon
+    set status = 'USED',
+        order_no = #{orderNo},
+        used_time = CURRENT_TIMESTAMP,
+        update_time = CURRENT_TIMESTAMP
+    where id = #{id}
+      and user_id = #{userId}
+      and status = 'UNUSED'
+      and expire_time &gt;= #{now}
+  </update>
+
+  <!-- 未支付关单/取消时归还优惠券 -->
+  <update id="releaseCouponByOrderNo">
+    update t_user_coupon
+    set status = 'UNUSED',
+        order_no = null,
+        used_time = null,
+        update_time = CURRENT_TIMESTAMP
+    where order_no = #{orderNo}
+      and status = 'USED'
+  </update>
+
+</mapper>

@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 商品与库存远程适配器：商品/库存表只由商品服务写入，订单通过契约读取快照并推进预占。
@@ -38,6 +39,14 @@ public class ProductRemoteAdapter implements ProductQueryApi, InventoryService {
             return List.of();
         }
         return RemoteResponseUnwrapper.unwrap(client.findByIds(List.copyOf(ids)), SERVICE);
+    }
+
+    @Override
+    public Map<Long, String> findCategoryNames(Collection<Long> spuIds) {
+        if (spuIds == null || spuIds.isEmpty()) {
+            return Map.of();
+        }
+        return RemoteResponseUnwrapper.unwrap(client.findCategoryNames(List.copyOf(spuIds)), SERVICE);
     }
 
     @Override

@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cc.ivera.order.infrastructure.persistence.mapper.SalesDailyStatMapper">
+
+  <!-- DM8 MERGE INTO：按日+币种增量刷新 CQRS 销售日统计宽表 -->
+  <update id="mergeDailySalesStat">
+    MERGE INTO t_sales_daily_stat tgt
+    USING (
+      SELECT
+        #{statDate} AS stat_date,
+        COALESCE(currency, 'CNY') AS currency,
+        COUNT(*) AS total_orders,
+        SUM(CASE WHEN pay_status IN ('PAID', 'PARTIAL_REFUNDED', 'REFUNDED') THEN 1 ELSE 0 END) AS paid_orders,
+        SUM(CASE WHEN pay_status IN ('PARTIAL_REFUNDED', 'REFUNDED') OR COALESCE(refunded_amount, 0) > 0 THEN 1 ELSE 0 END) AS refunded_orders,
+        SUM(CASE WHEN pay_status = 'REFUNDED' OR order_status IN ('CLOSED', 'CANCELLED') THEN 1 ELSE 0 END) AS bad_orders,
+        COALESCE(SUM(CASE WHEN pay_status IN ('PAID', 'PARTIAL_REFUNDED', 'REFUNDED') THEN COALESCE(total_fee, 0) ELSE 0 END), 0) AS gross_revenue,
+        COALESCE(SUM(CASE WHEN pay_status IN ('PAID', 'PARTIAL_REFUNDED', 'REFUNDED') THEN COALESCE(refunded_amount, 0) ELSE 0 END), 0) AS refunded_amount,
+        COALESCE(SUM(CASE WHEN pay_status IN ('PAID', 'PARTIAL_REFUNDED', 'REFUNDED') THEN COALESCE(total_fee, 0) - COALESCE(refunded_amount, 0) ELSE 0 END), 0) AS net_revenue
+      FROM t_order_info
+      WHERE create_time &gt;= #{startInclusive}
+        AND create_time &lt; #{endExclusive}
+      GROUP BY COALESCE(currency, 'CNY')
+    ) src
+    ON (tgt.stat_date = src.stat_date AND tgt.currency = src.currency)
+    WHEN MATCHED THEN UPDATE SET
+      tgt.total_orders = src.total_orders,
+      tgt.paid_orders = src.paid_orders,
+      tgt.refunded_orders = src.refunded_orders,
+      tgt.bad_orders = src.bad_orders,
+      tgt.gross_revenue = src.gross_revenue,
+      tgt.refunded_amount = src.refunded_amount,
+      tgt.net_revenue = src.net_revenue,
+      tgt.update_time = CURRENT_TIMESTAMP
+    WHEN NOT MATCHED THEN INSERT (
+      stat_date, currency, total_orders, paid_orders, refunded_orders, bad_orders,
+      gross_revenue, refunded_amount, net_revenue, update_time
+    ) VALUES (
+      src.stat_date, src.currency, src.total_orders, src.paid_orders, src.refunded_orders, src.bad_orders,
+      src.gross_revenue, src.refunded_amount, src.net_revenue, CURRENT_TIMESTAMP
+    )
+  </update>
+
+  <!-- DM8 MERGE INTO：按日+SKU 增量刷新商品销售日统计宽表 -->
+  <update id="mergeDailyProductSalesStat">
+    MERGE INTO t_product_sales_daily_stat tgt
+    USING (
+      SELECT
+        #{statDate} AS stat_date,
+        i.product_id AS product_id,
+        MAX(i.product_title) AS product_title,
+        COUNT(DISTINCT i.order_no) AS order_count,
+        COALESCE(SUM(CASE WHEN o.pay_status IN ('PAID', 'PARTIAL_REFUNDED', 'REFUNDED') THEN COALESCE(i.quantity, 0) ELSE 0 END), 0) AS paid_qty,
+        COALESCE(SUM(CASE WHEN o.pay_status IN ('PAID', 'PARTIAL_REFUNDED', 'REFUNDED') THEN COALESCE(i.refunded_qty, 0) ELSE 0 END), 0) AS refunded_qty,
+        COALESCE(SUM(CASE WHEN o.pay_status IN ('PAID', 'PARTIAL_REFUNDED', 'REFUNDED') THEN COALESCE(i.pay_amount, i.original_total_amount, 0) ELSE 0 END), 0) AS gross_revenue,
+        COALESCE(SUM(CASE WHEN o.pay_status IN ('PAID', 'PARTIAL_REFUNDED', 'REFUNDED') THEN COALESCE(i.refunded_amount, 0) ELSE 0 END), 0) AS refunded_amount,
+        COALESCE(SUM(CASE WHEN o.pay_status IN ('PAID', 'PARTIAL_REFUNDED', 'REFUNDED') THEN COALESCE(i.pay_amount, i.original_total_amount, 0) - COALESCE(i.refunded_amount, 0) ELSE 0 END), 0) AS net_revenue
+      FROM t_order_item i
+      INNER JOIN t_order_info o ON o.order_no = i.order_no
+      WHERE o.create_time &gt;= #{startInclusive}
+        AND o.create_time &lt; #{endExclusive}
+      GROUP BY i.product_id
+    ) src
+    ON (tgt.stat_date = src.stat_date AND tgt.product_id = src.product_id)
+    WHEN MATCHED THEN UPDATE SET
+      tgt.product_title = src.product_title,
+      tgt.order_count = src.order_count,
+      tgt.paid_qty = src.paid_qty,
+      tgt.refunded_qty = src.refunded_qty,
+      tgt.gross_revenue = src.gross_revenue,
+      tgt.refunded_amount = src.refunded_amount,
+      tgt.net_revenue = src.net_revenue,
+      tgt.update_time = CURRENT_TIMESTAMP
+    WHEN NOT MATCHED THEN INSERT (
+      stat_date, product_id, product_title, order_count, paid_qty, refunded_qty,
+      gross_revenue, refunded_amount, net_revenue, update_time
+    ) VALUES (
+      src.stat_date, src.product_id, src.product_title, src.order_count, src.paid_qty, src.refunded_qty,
+      src.gross_revenue, src.refunded_amount, src.net_revenue, CURRENT_TIMESTAMP
+    )
+  </update>
+
+</mapper>

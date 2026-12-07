@@ -1,7 +1,9 @@
 package cc.ivera.order.application.impl;
 
 import cc.ivera.api.order.OrderPaymentApi;
+import cc.ivera.order.application.CouponService;
 import cc.ivera.order.application.OrderCloseMessageService;
+import cc.ivera.order.application.SeckillService;
 import cc.ivera.order.application.OrderInfoService;
 import cc.ivera.order.application.OrderPaymentResult;
 import cc.ivera.order.domain.enums.OrderStatus;
@@ -47,6 +49,10 @@ public class OrderInfoServiceImpl implements OrderInfoService, OrderPaymentApi {
     private final OrderCloseMessageService orderCloseMessageService;
     private final DistributedLockTemplate distributedLockTemplate;
     private final TransactionTemplate transactionTemplate;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private CouponService couponService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SeckillService seckillService;
     /**
      * 本地订单未支付超时（分钟），与 MQ 延迟关单 TTL、定时兜底扫描共用同一配置。
      */
@@ -209,6 +215,12 @@ public class OrderInfoServiceImpl implements OrderInfoService, OrderPaymentApi {
                 // 同事务关闭该订单全部活跃支付单，防止关闭后渠道侧仍可支付。
                 paymentOrderRepository.closeActiveByOrderNo(orderNo);
                 releaseReservationAfterCommit(orderNo);
+                if (couponService != null) {
+                    couponService.releaseByOrderNo(orderNo);
+                }
+                if (seckillService != null) {
+                    seckillService.restoreQuotaOnOrderClose(orderNo);
+                }
                 // 关单收口：无论由 MQ 延迟关单消费者还是定时兜底对账（TimeoutOrderCloseScheduler）触发，
                 // 订单一旦离开 NOTPAY，其延迟关单发件箱消息即已完成使命，同事务回写 CONSUMED，
                 // 与订单状态原子提交，避免定时关单已释放库存而 t_local_message 仍悬挂 PENDING。

@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cc.ivera.order.infrastructure.persistence.mapper.SalesStatsMapper">
+
+  <!-- 全站销售与收入核心总览（DM8 兼容语法：COALESCE / CASE WHEN） -->
+  <select id="selectSalesSummary" resultType="cc.ivera.order.domain.model.SalesSummaryRecord">
+    select
+      count(*) as totalOrderCount,
+      coalesce(sum(case when pay_status = 'PAID' then 1 else 0 end), 0) as paidOrderCount,
+      coalesce(sum(case when order_status = 'CLOSED' and pay_status != 'PAID' then 1 else 0 end), 0) as unpaidClosedOrderCount,
+      coalesce(sum(case when pay_status = 'PAID' and (coalesce(refunded_amount, 0) &gt; 0 or refund_status in ('PARTIAL_REFUNDED', 'FULL_REFUNDED')) then 1 else 0 end), 0) as refundedOrderCount,
+      coalesce(sum(case when pay_status = 'PAID' and (refund_status = 'FULL_REFUNDED' or order_status = 'CLOSED') then 1 else 0 end), 0) as fullRefundedOrderCount,
+      coalesce(sum(coalesce(total_fee, 0)), 0) as totalOrderAmount,
+      coalesce(sum(case when pay_status = 'PAID' then coalesce(paid_amount, 0) else 0 end), 0) as grossRevenueAmount,
+      coalesce(sum(case when pay_status = 'PAID' then coalesce(refunded_amount, 0) else 0 end), 0) as refundedAmount,
+      coalesce(sum(case when pay_status = 'PAID' then coalesce(refund_frozen_amount, 0) else 0 end), 0) as refundFrozenAmount
+    from t_order_info
+    <where>
+      <if test="startTime != null">
+        and create_time &gt;= #{startTime}
+      </if>
+      <if test="endTime != null">
+        and create_time &lt;= #{endTime}
+      </if>
+    </where>
+  </select>
+
+  <!-- 月度销售额与收入趋势（DM8 原生 TO_CHAR 按自然月 YYYY-MM 聚合） -->
+  <select id="selectMonthlySales" resultType="cc.ivera.order.domain.model.MonthlySalesRecord">
+    select
+      to_char(create_time, 'YYYY-MM') as month,
+      count(*) as totalOrderCount,
+      coalesce(sum(case when pay_status = 'PAID' then 1 else 0 end), 0) as paidOrderCount,
+      coalesce(sum(case when order_status = 'CLOSED' and pay_status != 'PAID' then 1 else 0 end), 0) as unpaidClosedOrderCount,
+      coalesce(sum(case when pay_status = 'PAID' and (coalesce(refunded_amount, 0) &gt; 0 or refund_status in ('PARTIAL_REFUNDED', 'FULL_REFUNDED')) then 1 else 0 end), 0) as refundedOrderCount,
+      coalesce(sum(case when pay_status = 'PAID' and (refund_status = 'FULL_REFUNDED' or order_status = 'CLOSED') then 1 else 0 end), 0) as fullRefundedOrderCount,
+      coalesce(sum(case when pay_status = 'PAID' then coalesce(paid_amount, 0) else 0 end), 0) as grossRevenueAmount,
+      coalesce(sum(case when pay_status = 'PAID' then coalesce(refunded_amount, 0) else 0 end), 0) as refundedAmount
+    from t_order_info
+    <where>
+      <if test="startTime != null">
+        and create_time &gt;= #{startTime}
+      </if>
+      <if test="endTime != null">
+        and create_time &lt;= #{endTime}
+      </if>
+    </where>
+    group by to_char(create_time, 'YYYY-MM')
+    order by to_char(create_time, 'YYYY-MM') asc
+  </select>
+
+  <!-- 支付渠道收入构成（按支付方式 + 币种分组，防止跨币种混算） -->
+  <select id="selectChannelRevenue" resultType="cc.ivera.order.domain.model.ChannelRevenueRecord">
+    select
+      coalesce(payment_type, '未知') as paymentType,
+      coalesce(currency, 'CNY') as currency,
+      count(*) as paidOrderCount,
+      coalesce(sum(coalesce(paid_amount, 0)), 0) as grossRevenueAmount,
+      coalesce(sum(coalesce(refunded_amount, 0)), 0) as refundedAmount
+    from t_order_info
+    where pay_status = 'PAID'
+    <if test="startTime != null">
+      and create_time &gt;= #{startTime}
+    </if>
+    <if test="endTime != null">
+      and create_time &lt;= #{endTime}
+    </if>
+    group by coalesce(payment_type, '未知'), coalesce(currency, 'CNY')
+    order by grossRevenueAmount desc
+  </select>
+
+  <!-- 商品（SKU）维度销售统计筛选条件 -->
+  <sql id="productSalesFilter">
+    <where>
+      <if test="startTime != null">
+        and o.create_time &gt;= #{startTime}
+      </if>
+      <if test="endTime != null">
+        and o.create_time &lt;= #{endTime}
+      </if>
+      <if test="keywordLike != null">
+        and (i.product_title like #{keywordLike} or i.sku_spec_text like #{keywordLike})
+      </if>
+    </where>
+  </sql>
+
+  <!-- 商品（SKU）维度成交率/退单率/坏单率/销售额排行分页 -->
+  <select id="selectProductSales" resultType="cc.ivera.order.domain.model.ProductSalesRecord">
+    select
+      i.product_id as productId,
+      max(i.spu_id) as spuId,
+      max(i.product_title) as productTitle,
+      max(i.sku_spec_text) as skuSpecText,
+      count(distinct o.order_no) as totalOrderCount,
+      count(distinct case when o.pay_status = 'PAID' then o.order_no end) as paidOrderCount,
+      count(distinct case when o.order_status = 'CLOSED' and o.pay_status != 'PAID' then o.order_no end) as unpaidClosedOrderCount,
+      count(distinct case when o.pay_status = 'PAID' and (coalesce(i.refunded_amount, 0) &gt; 0 or coalesce(i.refunded_qty, 0) &gt; 0) then o.order_no end) as refundedOrderCount,
+      count(distinct case when o.pay_status = 'PAID' and (o.refund_status = 'FULL_REFUNDED' or coalesce(i.refunded_qty, 0) &gt;= i.quantity) then o.order_no end) as fullRefundedOrderCount,
+      coalesce(sum(i.quantity), 0) as orderedQty,
+      coalesce(sum(case when o.pay_status = 'PAID' then i.quantity else 0 end), 0) as paidQty,
+      coalesce(sum(case when o.pay_status = 'PAID' then coalesce(i.refunded_qty, 0) else 0 end), 0) as refundedQty,
+      coalesce(sum(case when o.pay_status = 'PAID' then coalesce(i.pay_amount, i.unit_price * i.quantity) else 0 end), 0) as grossRevenueAmount,
+      coalesce(sum(case when o.pay_status = 'PAID' then coalesce(i.refunded_amount, 0) else 0 end), 0) as refundedAmount
+    from t_order_item i
+    inner join t_order_info o on i.order_no = o.order_no
+    <include refid="productSalesFilter"/>
+    group by i.product_id
+    <choose>
+      <when test="sortBy == 'netRevenue'">
+        order by (coalesce(sum(case when o.pay_status = 'PAID' then coalesce(i.pay_amount, i.unit_price * i.quantity) else 0 end), 0)
+          - coalesce(sum(case when o.pay_status = 'PAID' then coalesce(i.refunded_amount, 0) else 0 end), 0)) desc,
+          i.product_id asc
+      </when>
+      <when test="sortBy == 'totalOrders'">
+        order by count(distinct o.order_no) desc, i.product_id asc
+      </when>
+      <when test="sortBy == 'dealRate'">
+        order by (case when count(distinct o.order_no) = 0 then 0
+          else count(distinct case when o.pay_status = 'PAID' then o.order_no end) * 1.0 / count(distinct o.order_no) end) desc,
+          count(distinct o.order_no) desc, i.product_id asc
+      </when>
+      <when test="sortBy == 'refundRate'">
+        order by (case when count(distinct case when o.pay_status = 'PAID' then o.order_no end) = 0 then 0
+          else count(distinct case when o.pay_status = 'PAID' and (coalesce(i.refunded_amount, 0) &gt; 0 or coalesce(i.refunded_qty, 0) &gt; 0) then o.order_no end) * 1.0
+            / count(distinct case when o.pay_status = 'PAID' then o.order_no end) end) desc,
+          count(distinct case when o.pay_status = 'PAID' then o.order_no end) desc, i.product_id asc
+      </when>
+      <when test="sortBy == 'badOrderRate'">
+        order by (case when count(distinct o.order_no) = 0 then 0
+          else (count(distinct case when o.order_status = 'CLOSED' and o.pay_status != 'PAID' then o.order_no end)
+            + count(distinct case when o.pay_status = 'PAID' and (o.refund_status = 'FULL_REFUNDED' or coalesce(i.refunded_qty, 0) &gt;= i.quantity) then o.order_no end)) * 1.0
+            / count(distinct o.order_no) end) desc,
+          count(distinct o.order_no) desc, i.product_id asc
+      </when>
+      <otherwise>
+        order by coalesce(sum(case when o.pay_status = 'PAID' then coalesce(i.pay_amount, i.unit_price * i.quantity) else 0 end), 0) desc,
+          i.product_id asc
+      </otherwise>
+    </choose>
+    limit #{limit} offset #{offset}
+  </select>
+
+  <select id="countProductSales" resultType="java.lang.Long">
+    select count(distinct i.product_id)
+    from t_order_item i
+    inner join t_order_info o on i.order_no = o.order_no
+    <include refid="productSalesFilter"/>
+  </select>
+
+</mapper>

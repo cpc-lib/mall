@@ -8,7 +8,7 @@
     order_status, pay_status, fulfillment_status, refund_status, paid_amount,
     refund_frozen_amount, refunded_amount, expire_time, paid_time, receiver_name,
     receiver_phone, receiver_address, payment_type, payment_app_id,
-    payment_channel_code, version, fence_token, create_time, update_time
+    payment_channel_code, user_coupon_id, discount_amount, currency, exchange_rate, version, fence_token, create_time, update_time
   </sql>
 
   <!-- 用户订单分页：创建时间倒序，LIMIT/OFFSET 与用户列表分页同族 -->

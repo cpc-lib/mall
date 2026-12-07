@@ -40,6 +40,10 @@ public final class OrderInfoPOConverter {
         po.setPaymentType(domain.getPaymentType());
         po.setPaymentAppId(domain.getPaymentAppId());
         po.setPaymentChannelCode(domain.getPaymentChannelCode());
+        po.setUserCouponId(domain.getUserCouponId());
+        po.setDiscountAmount(domain.getDiscountAmount() == null ? 0 : domain.getDiscountAmount());
+        po.setCurrency(domain.getCurrency() == null || domain.getCurrency().isBlank() ? "CNY" : domain.getCurrency());
+        po.setExchangeRate(domain.getExchangeRate() == null ? java.math.BigDecimal.ONE : domain.getExchangeRate());
         po.setVersion(domain.getVersion());
         po.setCreateTime(domain.getCreateTime());
         po.setUpdateTime(domain.getUpdateTime());
@@ -74,6 +78,10 @@ public final class OrderInfoPOConverter {
         domain.setPaymentType(po.getPaymentType());
         domain.setPaymentAppId(po.getPaymentAppId());
         domain.setPaymentChannelCode(po.getPaymentChannelCode());
+        domain.setUserCouponId(po.getUserCouponId());
+        domain.setDiscountAmount(po.getDiscountAmount());
+        domain.setCurrency(po.getCurrency());
+        domain.setExchangeRate(po.getExchangeRate());
         domain.setVersion(po.getVersion());
         domain.setCreateTime(po.getCreateTime());
         domain.setUpdateTime(po.getUpdateTime());

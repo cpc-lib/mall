@@ -63,7 +63,15 @@ public class OrderInfo {
 
     private Long paymentAppId;//支付应用ID
 
-    private String paymentChannelCode;//支付渠道编码
+    private String paymentChannelCode;
+
+    private Long userCouponId;
+
+    private Integer discountAmount;
+
+    private String currency;
+
+    private java.math.BigDecimal exchangeRate;//支付渠道编码
 
     private Integer version;//乐观锁版本号
 

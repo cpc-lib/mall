@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cc.ivera.order.infrastructure.persistence.mapper.SeckillMapper">
+
+  <sql id="activityCols">
+    id, title, product_id as productId, product_title as productTitle,
+    sku_spec_text as skuSpecText, original_price as originalPrice,
+    seckill_price as seckillPrice, seckill_stock as seckillStock,
+    available_stock as availableStock, sold_count as soldCount,
+    per_user_limit as perUserLimit, start_time as startTime,
+    end_time as endTime, status, create_time as createTime, update_time as updateTime
+  </sql>
+
+  <insert id="insertActivity" useGeneratedKeys="true" keyProperty="id">
+    insert into t_seckill_activity (
+      title, product_id, product_title, sku_spec_text, original_price, seckill_price,
+      seckill_stock, available_stock, sold_count, per_user_limit, start_time, end_time, status
+    ) values (
+      #{title}, #{productId}, #{productTitle}, #{skuSpecText}, #{originalPrice}, #{seckillPrice},
+      #{seckillStock}, #{availableStock}, #{soldCount}, #{perUserLimit}, #{startTime}, #{endTime}, #{status}
+    )
+  </insert>
+
+  <select id="selectActivityById" resultType="cc.ivera.order.domain.model.SeckillActivity">
+    select <include refid="activityCols"/>
+    from t_seckill_activity
+    where id = #{id}
+  </select>
+
+  <select id="selectActivitiesPage" resultType="cc.ivera.order.domain.model.SeckillActivity">
+    select <include refid="activityCols"/>
+    from t_seckill_activity
+    <where>
+      <if test="status != null and status != ''">
+        and status = #{status}
+      </if>
+    </where>
+    order by create_time desc, id desc
+    limit #{limit} offset #{offset}
+  </select>
+
+  <select id="countActivities" resultType="java.lang.Long">
+    select count(*)
+    from t_seckill_activity
+    <where>
+      <if test="status != null and status != ''">
+        and status = #{status}
+      </if>
+    </where>
+  </select>
+
+  <select id="selectEnabledActivities" resultType="cc.ivera.order.domain.model.SeckillActivity">
+    select <include refid="activityCols"/>
+    from t_seckill_activity
+    where status = 'ENABLED'
+    order by start_time asc, id desc
+  </select>
+
+  <update id="updateActivityStatus">
+    update t_seckill_activity
+    set status = #{status}, update_time = CURRENT_TIMESTAMP
+    where id = #{id}
+  </update>
+
+  <!-- CAS 扣减秒杀配额：防超卖 -->
+  <update id="casDeductSeckillStock">
+    update t_seckill_activity
+    set available_stock = available_stock - #{qty},
+        sold_count = sold_count + #{qty},
+        update_time = CURRENT_TIMESTAMP
+    where id = #{activityId}
+      and status = 'ENABLED'
+      and available_stock &gt;= #{qty}
+  </update>
+
+  <!-- 未支付关单回补秒杀配额 -->
+  <update id="restoreSeckillStock">
+    update t_seckill_activity
+    set available_stock = available_stock + #{qty},
+        sold_count = case when sold_count &gt;= #{qty} then sold_count - #{qty} else 0 end,
+        update_time = CURRENT_TIMESTAMP
+    where id = #{activityId}
+  </update>
+
+  <!-- 管理员动态追加秒杀配额 -->
+  <update id="addActivityStock">
+    update t_seckill_activity
+    set seckill_stock = seckill_stock + #{delta},
+        available_stock = available_stock + #{delta},
+        update_time = CURRENT_TIMESTAMP
+    where id = #{activityId}
+  </update>
+
+  <insert id="insertSeckillOrder" useGeneratedKeys="true" keyProperty="id">
+    insert into t_seckill_order (
+      activity_id, user_id, order_no, quantity, seckill_price, status
+    ) values (
+      #{activityId}, #{userId}, #{orderNo}, #{quantity}, #{seckillPrice}, #{status}
+    )
+  </insert>
+
+  <select id="selectSeckillOrderByOrderNo" resultType="cc.ivera.order.domain.model.SeckillOrder">
+    select id, activity_id as activityId, user_id as userId, order_no as orderNo,
+           quantity, seckill_price as seckillPrice, status,
+           create_time as createTime, update_time as updateTime
+    from t_seckill_order
+    where order_no = #{orderNo}
+  </select>
+
+  <select id="sumUserBoughtQty" resultType="java.lang.Integer">
+    select coalesce(sum(quantity), 0)
+    from t_seckill_order
+    where activity_id = #{activityId}
+      and user_id = #{userId}
+      and status = 'CREATED'
+  </select>
+
+  <update id="markSeckillOrderCancelled">
+    update t_seckill_order
+    set status = 'CANCELLED', update_time = CURRENT_TIMESTAMP
+    where order_no = #{orderNo}
+      and status = 'CREATED'
+  </update>
+
+</mapper>

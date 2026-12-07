@@ -8,6 +8,9 @@ import cc.ivera.order.application.dto.CheckoutRequest;
 import cc.ivera.order.application.vo.OrderDetailVO;
 import cc.ivera.order.domain.model.OrderInfo;
 import cc.ivera.order.domain.model.OrderItem;
+import cc.ivera.order.domain.model.UserCoupon;
+import cc.ivera.order.domain.policy.CouponPolicy;
+import cc.ivera.order.domain.repository.CouponRepository;
 import cc.ivera.order.domain.repository.OrderRepository;
 import cc.ivera.payment.domain.enums.PayType;
 import cc.ivera.payment.domain.gateway.PaymentConfigGateway;
@@ -51,6 +54,7 @@ public class CheckoutTxService {
     private final LocalMessageService localMessageService;
     private final TransactionTemplate transactionTemplate;
     private final MeterRegistry meterRegistry;
+    private final CouponRepository couponRepository;
 
     @Value("${payment.order.expire-minutes:3}")
     private long orderExpireMinutes;
@@ -61,7 +65,8 @@ public class CheckoutTxService {
                              ShippingAddressService addressService,
                              LocalMessageService localMessageService,
                              TransactionTemplate transactionTemplate,
-                             MeterRegistry meterRegistry) {
+                             MeterRegistry meterRegistry,
+                             CouponRepository couponRepository) {
         this.cartService = cartService;
         this.productRepository = productRepository;
         this.orderRepository = orderRepository;
@@ -71,6 +76,7 @@ public class CheckoutTxService {
         this.localMessageService = localMessageService;
         this.transactionTemplate = transactionTemplate;
         this.meterRegistry = meterRegistry;
+        this.couponRepository = couponRepository;
     }
 
     /**
@@ -88,6 +94,7 @@ public class CheckoutTxService {
         PaymentAppConfig payConfig = request.getPaymentAppId() == null
             ? paymentConfigLoader.getRequiredDefaultAppConfigByChannelCode(channelCode)
             : paymentConfigLoader.getRequiredAppConfig(request.getPaymentAppId());
+        if (payConfig.isDeprecated()) throw new BizException("该支付渠道已废弃，请选择 Stripe / Apple Pay / Google Pay / PayPal");
         if (!channelCode.equals(payConfig.getChannelCode())) throw new BizException("支付应用与支付方式不匹配");
 
         List<Long> productIds = selected.stream().map(CartItemVO::getProductId).toList();
@@ -111,6 +118,63 @@ public class CheckoutTxService {
             line.put("quantity", cart.getQuantity());
             items.add(line);
         }
+        // 可选优惠券校验与分摊计算（读校验在上下文阶段，真正 CAS 核销在落单事务内完成）
+        int totalDiscount = 0;
+        Long userCouponId = request.getUserCouponId();
+        if (userCouponId != null) {
+            UserCoupon coupon = couponRepository.findUserCouponById(userCouponId);
+            if (coupon == null || !Objects.equals(coupon.getUserId(), userId)) {
+                throw new BizException("优惠券不存在或无权使用");
+            }
+            if (!"UNUSED".equals(coupon.getStatus())) {
+                throw new BizException("该优惠券已使用或不可用");
+            }
+            if (coupon.getExpireTime() != null && new Date().after(coupon.getExpireTime())) {
+                throw new BizException("该优惠券已过期");
+            }
+            List<Integer> lineTotals = items.stream()
+                .map(line -> ((Number) line.get("price")).intValue() * ((Number) line.get("quantity")).intValue())
+                .toList();
+            List<Long> spuIds = items.stream()
+                .map(line -> line.get("spuId") == null ? null : ((Number) line.get("spuId")).longValue())
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+            Map<Long, String> categoryNames = productRepository.findCategoryNames(spuIds);
+            List<Boolean> eligibleFlags = items.stream()
+                .map(line -> {
+                    Long spuId = line.get("spuId") == null ? null : ((Number) line.get("spuId")).longValue();
+                    return CouponPolicy.isItemEligible(
+                        coupon.getScopeType(),
+                        coupon.getScopeIds(),
+                        line.get("productId") == null ? null : ((Number) line.get("productId")).longValue(),
+                        spuId,
+                        spuId == null ? null : categoryNames.get(spuId));
+                })
+                .toList();
+            int eligibleSubtotal = 0;
+            for (int i = 0; i < lineTotals.size(); i++) {
+                if (Boolean.TRUE.equals(eligibleFlags.get(i))) {
+                    eligibleSubtotal = Math.addExact(eligibleSubtotal, lineTotals.get(i));
+                }
+            }
+            if (eligibleSubtotal <= 0) {
+                throw new BizException("当前结算商品不在该优惠券适用范围内");
+            }
+            totalDiscount = CouponPolicy.calculateDiscount(
+                coupon.getCouponType(), eligibleSubtotal,
+                coupon.getMinOrderAmount() == null ? 0 : coupon.getMinOrderAmount(),
+                coupon.getDiscountAmount(), coupon.getDiscountRate(), coupon.getMaxDiscountAmount());
+            if (totalDiscount <= 0) {
+                throw new BizException("当前适用商品金额未满足该优惠券使用门槛");
+            }
+            List<Integer> lineDiscounts = CouponPolicy.allocateDiscountAcrossEligibleItems(
+                lineTotals, eligibleFlags, totalDiscount);
+            for (int i = 0; i < items.size(); i++) {
+                items.get(i).put("discountAmount", lineDiscounts.get(i));
+            }
+        }
+
         // 收货信息（模拟物流对接）：addressId 优先取地址簿，否则用手工输入，最后兜底模拟值。
         ShippingAddress addr = request.getAddressId() != null
             ? addressService.getById(userId, request.getAddressId())
@@ -128,7 +192,12 @@ public class CheckoutTxService {
             ? (String) items.get(0).get("title")
             : "多商品订单(" + items.size() + "项)");
         checkout.put("firstProductId", items.get(0).get("productId"));
-        checkout.put("total", total);
+        checkout.put("total", total - totalDiscount);
+        checkout.put("userCouponId", userCouponId);
+        checkout.put("discountAmount", totalDiscount);
+        String configuredCur = PaymentConfigGateway.CHANNEL_PAYPAL.equals(channelCode)
+            ? payConfig.getPaypalCurrency() : payConfig.getStripeCurrency();
+        checkout.put("currency", cc.ivera.shared.domain.policy.CurrencyPolicy.resolveForChannel(channelCode, configuredCur));
         checkout.put("receiverName", addr != null ? addr.getReceiverName()
             : trimOrDefault(request.getReceiverName(), "模拟收货人"));
         checkout.put("receiverPhone", addr != null ? addr.getReceiverPhone()
@@ -165,11 +234,24 @@ public class CheckoutTxService {
             asString(checkout.get("receiverPhone")),
             asString(checkout.get("receiverAddress")));
 
+        Long userCouponId = checkout.get("userCouponId") == null ? null : asLong(checkout.get("userCouponId"));
+        int orderDiscount = checkout.get("discountAmount") == null ? 0 : asInt(checkout.get("discountAmount"));
+        order.setUserCouponId(userCouponId);
+        order.setDiscountAmount(orderDiscount);
+        order.setCurrency(checkout.get("currency") == null ? "CNY" : asString(checkout.get("currency")));
+        order.setExchangeRate(java.math.BigDecimal.ONE);
+
         try {
             Map<String, Object> created = transactionTemplate.execute(status -> {
                 OrderInfo persisted = orderRepository.findByOrderNo(orderNo);
                 if (persisted != null && Objects.equals(persisted.getUserId(), userId)) {
                     return context(persisted, orderRepository.listItemsByOrderNo(orderNo));
+                }
+                if (userCouponId != null) {
+                    int used = couponRepository.casMarkCouponUsed(userCouponId, userId, orderNo, new Date());
+                    if (used <= 0) {
+                        throw new BizException("优惠券不可用、已过期或已被其他订单占用");
+                    }
                 }
                 orderRepository.save(order);
                 List<OrderItem> items = new ArrayList<>();
@@ -180,6 +262,11 @@ public class CheckoutTxService {
                         asLong(line.get("productId")), asString(line.get("title")),
                         asString(line.get("skuSpecText")),
                         asInt(line.get("price")), asInt(line.get("quantity")));
+                    int lineDiscount = line.get("discountAmount") == null ? 0 : asInt(line.get("discountAmount"));
+                    if (lineDiscount > 0) {
+                        item.setDiscountAmount(lineDiscount);
+                        item.setPayAmount(Math.max(0, item.getOriginalTotalAmount() - lineDiscount));
+                    }
                     orderRepository.saveItem(item);
                     items.add(item);
                 }
@@ -247,6 +334,30 @@ public class CheckoutTxService {
     }
 
     private String channelCode(String paymentType) {
+        if (PayType.STRIPE.getType().equals(paymentType)
+            || PaymentConfigGateway.CHANNEL_STRIPE.equals(paymentType)) {
+            return PaymentConfigGateway.CHANNEL_STRIPE;
+        }
+        if (PayType.APPLE_PAY.getType().equals(paymentType)
+            || PaymentConfigGateway.CHANNEL_APPLE_PAY.equals(paymentType)) {
+            return PaymentConfigGateway.CHANNEL_APPLE_PAY;
+        }
+        if (PayType.GOOGLE_PAY.getType().equals(paymentType)
+            || PaymentConfigGateway.CHANNEL_GOOGLE_PAY.equals(paymentType)) {
+            return PaymentConfigGateway.CHANNEL_GOOGLE_PAY;
+        }
+        if (PayType.PAYPAL.getType().equals(paymentType)
+            || PaymentConfigGateway.CHANNEL_PAYPAL.equals(paymentType)) {
+            return PaymentConfigGateway.CHANNEL_PAYPAL;
+        }
+        if (PayType.YUNGOUOS_WXPAY.getType().equals(paymentType)
+            || PaymentConfigGateway.CHANNEL_YUNGOUOS_WXPAY.equals(paymentType)) {
+            return PaymentConfigGateway.CHANNEL_YUNGOUOS_WXPAY;
+        }
+        if (PayType.YUNGOUOS_ALIPAY.getType().equals(paymentType)
+            || PaymentConfigGateway.CHANNEL_YUNGOUOS_ALIPAY.equals(paymentType)) {
+            return PaymentConfigGateway.CHANNEL_YUNGOUOS_ALIPAY;
+        }
         if (PayType.WXPAY.getType().equals(paymentType)) return PaymentConfigGateway.CHANNEL_WXPAY;
         if (PayType.ALIPAY.getType().equals(paymentType)) return PaymentConfigGateway.CHANNEL_ALIPAY;
         throw new BizException("不支持的支付方式：" + paymentType);

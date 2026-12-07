@@ -10,6 +10,10 @@ public class CheckoutRequest {
     private String paymentType;
     private Long paymentAppId;
     /**
+     * 可选：使用的用户优惠券 ID（t_user_coupon.id）
+     */
+    private Long userCouponId;
+    /**
      * 收货地址簿地址 ID，传了则从地址簿取（覆盖 receiverName/Phone/Address），不传走手工输入或模拟值
      */
     private Long addressId;

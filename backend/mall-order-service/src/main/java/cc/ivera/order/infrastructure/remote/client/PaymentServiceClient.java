@@ -6,7 +6,10 @@ import cc.ivera.payment.application.dto.InternalChannelRequest;
 import cc.ivera.payment.application.dto.InternalOrderNosRequest;
 import cc.ivera.payment.application.dto.InternalPaidTimeRangeRequest;
 import cc.ivera.payment.application.dto.InternalPaymentSuccessRequest;
+import cc.ivera.payment.application.dto.PayPalPayVO;
+import cc.ivera.payment.application.dto.StripePayVO;
 import cc.ivera.payment.application.dto.WxPayNativeVO;
+import cc.ivera.payment.application.dto.YunGouOsPayVO;
 import cc.ivera.payment.domain.model.PaymentAppConfig;
 import cc.ivera.payment.domain.model.PaymentOrder;
 import cc.ivera.shared.web.R;
@@ -103,4 +106,14 @@ public interface PaymentServiceClient {
 
     @PostMapping("/internal/payment/checkout/wxpay/{orderNo}")
     R<WxPayNativeVO> createWxPayNative(@PathVariable("orderNo") String orderNo);
+
+    @PostMapping("/internal/payment/checkout/stripe/{orderNo}")
+    R<StripePayVO> createStripeCheckout(@PathVariable("orderNo") String orderNo);
+
+    @PostMapping("/internal/payment/checkout/paypal/{orderNo}")
+    R<PayPalPayVO> createPayPalOrder(@PathVariable("orderNo") String orderNo);
+
+    @PostMapping("/internal/payment/checkout/yungouos-native/{orderNo}")
+    R<YunGouOsPayVO> createYunGouOsNative(@PathVariable("orderNo") String orderNo,
+                                          @RequestParam(value = "channelCode", required = false) String channelCode);
 }
