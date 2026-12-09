@@ -8,6 +8,7 @@ import addressApi from '@/api/address'
 import marketingApi from '@/api/marketing'
 import { getRegionTree } from '@/api/region'
 import { mallImg, onMallImgError } from '@/assets/mallImgs'
+import { clearCheckoutIdempotencyKey, resolveCheckoutIdempotencyKey } from '@/utils/checkoutIdempotency'
 
 const paymentTypeOf = code => {
   if (code === 'STRIPE') return 'Stripe'
@@ -104,10 +105,16 @@ export default function Cart() {
     const payload = { paymentType, paymentAppId: app.id }
     if (selectedAddrId) payload.addressId = selectedAddrId
     if (selectedCouponId && couponDiscount > 0) payload.userCouponId = selectedCouponId
-    const idempotencyKey = window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`
+    // 同一结算意图（支付方式/地址/券/商品数量不变）重试复用幂等键；成功后才清理。
+    const fingerprint = JSON.stringify({
+      payload,
+      items: selectedItems.map(i => `${i.productId}:${i.quantity}`)
+    })
+    const idempotencyKey = resolveCheckoutIdempotencyKey(fingerprint)
     setSubmitting(true)
     try {
       const r = await checkoutApi.create(payload, idempotencyKey)
+      clearCheckoutIdempotencyKey()
       message.success(`订单已创建：${r.data?.order?.orderNo}`)
       location.hash = '#/orders'
     } finally {
