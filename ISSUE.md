@@ -11,7 +11,8 @@
 - [ ] **CATEGORY 券依赖 SPU 品类完整**：结算按 spuId 批量取 `ProductSpu.categoryName`，品类为空时该券不命中；需运营保证品类维护，且每次用券多一次批量远程调用。
 - [ ] **e2e 冒烟不进 CI**：`e2e-smoke.ps1` 已覆盖交易闭环（需用户 Token/商品/渠道凭据），CI 无 DM8 与服务，仍为本地手动执行。
 - [ ] **外部真实渠道回调未验证**：退款 Webhook 链路已于 2026-12-07 用本地生成的 Stripe 合法签名完成端到端验证（见已解决）；PayPal（官方验签 API）、微信（需商户私钥 + 平台证书）、YunGouOS（需商户号 + 密钥）仍缺真实凭据，接入真实商户后需补验各渠道原始报文。
-- [ ] **第 15 步渠道拉单对账需真实凭据**：`/api/reconciliation/bill/pull` 真实访问 Stripe/PayPal/支付宝/微信 API，需在 `t_payment_channel` 配置真实渠道密钥（如 sk_test）与外网。当前凭据为空，用户确认保持 SKIP；如需启用，填入真实凭据后用 `-ReconcileChannel STRIPE -ReconcileDate yyyy-MM-dd` 验证。
+- [ ] **Stripe 本地 Webhook 依赖 CLI 常驻**：当前由 `stripe listen`（PID 32708，日志 `backend/logs/stripe-listen.out.log`）转发到 `/api/stripe-pay/webhook`；进程退出后回调不再到达，重启 CLI 若生成新的 `whsec_` 需重新写入渠道（后台保存或 `PUT /api/payment-channel/{id}`）。生产环境应改用 Stripe Dashboard Webhook 端点。
+- [ ] **第 15 步渠道拉单对账需真实凭据**：`/api/reconciliation/bill/pull` 真实访问 Stripe/PayPal/支付宝/微信 API。STRIPE 的 `sk_test` 已于 2026-12-09 配置，可用于 Stripe 渠道拉单验证；PayPal/微信/支付宝仍无凭据，保持 SKIP。验证方式：`-ReconcileChannel STRIPE -ReconcileDate yyyy-MM-dd`。
 
 ## 已解决
 
