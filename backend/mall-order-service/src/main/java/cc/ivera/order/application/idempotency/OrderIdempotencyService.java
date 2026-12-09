@@ -90,18 +90,42 @@ public class OrderIdempotencyService {
         OrderDetailVO result;
         try {
             result = action.get();
+        } catch (OrderCreatedException e) {
+            // 订单已落库：记录必须离开可重试态，防止同 key 重试再建一单；报文缺失由回放侧提示。
+            markSuccess(request, e.getOrderNo(), null);
+            throw e;
         } catch (RuntimeException e) {
             orderRequestRepository.markFailed(request.getId());
             throw e;
         }
         String orderNo = result.getOrder() == null ? null : result.getOrder().getOrderNo();
-        orderRequestRepository.markSuccess(request.getId(), orderNo, write(result));
+        markSuccess(request, orderNo, write(result));
         return result;
+    }
+
+    /**
+     * 回写 SUCCESS：失败重试一次后只告警，不向上抛。
+     * 订单已经创建，客户端应拿到成功结果；记录停留在 PROCESSING 时同 key 重试会被拒绝，不会重复建单。
+     */
+    private void markSuccess(OrderRequest request, String orderNo, String responseBody) {
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                int rows = orderRequestRepository.markSuccess(request.getId(), orderNo, responseBody);
+                if (rows == 0) {
+                    log.warn("下单幂等记录回写未命中，id={}, orderNo={}", request.getId(), orderNo);
+                }
+                return;
+            } catch (RuntimeException e) {
+                if (attempt == 2) {
+                    log.error("下单幂等记录回写失败，orderNo={}，同 key 重试将被拒绝直到记录过期", orderNo, e);
+                }
+            }
+        }
     }
 
     private OrderDetailVO replay(OrderRequest request) {
         if (!StringUtils.hasText(request.getResponseBody()))
-            throw new BizException("下单结果尚未就绪，请稍后重试");
+            throw new BizException("订单已创建（" + request.getOrderNo() + "），请到订单列表查看");
         try {
             return objectMapper.readValue(request.getResponseBody(), OrderDetailVO.class);
         } catch (Exception e) {

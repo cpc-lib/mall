@@ -1,6 +1,7 @@
 package cc.ivera.order.application.saga;
 
 import cc.ivera.order.application.dto.CheckoutRequest;
+import cc.ivera.order.application.idempotency.OrderCreatedException;
 import cc.ivera.order.application.impl.CheckoutTxService;
 import cc.ivera.order.application.vo.OrderDetailVO;
 import cc.ivera.shared.domain.exception.BizException;
@@ -55,7 +56,12 @@ public class CheckoutSagaService {
             compensate(instance, failure);
             throw failure;
         }
-        return checkoutTxService.loadDetail(orderNo);
+        try {
+            return checkoutTxService.loadDetail(orderNo);
+        } catch (RuntimeException e) {
+            // 订单已落库：必须让幂等层按“已建单”处理，否则同 key 重试会再建一单。
+            throw new OrderCreatedException(orderNo, "订单已创建，读取订单详情失败，请稍后在订单列表查看", e);
+        }
     }
 
     /**
