@@ -1,0 +1,101 @@
+name: E2E Smoke (self-hosted)
+
+# 严格端到端冒烟需要 DM8/Redis/RabbitMQ/Nacos 与 10 个 JVM，GitHub 托管 runner 不承载。
+# 在已按 backend/docs/DAMENG_DM8_OPERATIONS.md 初始化好的 Windows self-hosted runner 上运行。
+# 默认复用 runner 上常驻的后端服务；inputs.rebuild=true 时先重新打包并重启。
+on:
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: '重新构建并重启后端服务后再冒烟'
+        required: false
+        default: false
+        type: boolean
+      reconcileChannel:
+        description: '渠道拉单对账渠道（需该渠道真实凭据）'
+        required: false
+        default: 'STRIPE'
+        type: string
+      reconcileDate:
+        description: '对账账单日 yyyy-MM-dd（留空为昨天）'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: e2e-self-hosted
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    name: Strict E2E smoke
+    runs-on: [self-hosted, windows]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check gateway health
+        shell: pwsh
+        run: |
+          $health = Invoke-RestMethod -Uri 'http://localhost:8080/actuator/health' -TimeoutSec 10
+          if ($health.status -ne 'UP') { throw "gateway health=$($health.status)" }
+
+      - uses: actions/setup-java@v4
+        if: inputs.rebuild
+        with:
+          java-version: '21'
+          distribution: temurin
+          cache: maven
+
+      - name: Rebuild backend jars
+        if: inputs.rebuild
+        shell: pwsh
+        working-directory: backend
+        run: mvn -B -ntp -DskipTests package
+
+      - name: Restart backend services
+        if: inputs.rebuild
+        shell: pwsh
+        run: |
+          & backend/scripts/stop-services.ps1
+          & backend/scripts/start-services.ps1
+
+      - name: Wait for all services
+        shell: pwsh
+        run: |
+          $ports = 8080, 8081, 8082, 8083, 8084, 8085, 8086, 8087, 8088, 8089
+          $deadline = (Get-Date).AddMinutes(5)
+          while ((Get-Date) -lt $deadline) {
+            $down = @()
+            foreach ($p in $ports) {
+              try {
+                $h = Invoke-RestMethod -Uri "http://localhost:$p/actuator/health" -TimeoutSec 3
+                if ($h.status -ne 'UP') { $down += $p }
+              } catch { $down += $p }
+            }
+            if ($down.Count -eq 0) { Write-Host 'all services UP'; exit 0 }
+            Start-Sleep -Seconds 5
+          }
+          throw "services not UP: $($down -join ',')"
+
+      - name: Run strict E2E smoke
+        shell: pwsh
+        env:
+          MALL_ADMIN_PASSWORD: ${{ secrets.MALL_ADMIN_PASSWORD }}
+        run: |
+          if (-not $env:MALL_ADMIN_PASSWORD) { throw 'secret MALL_ADMIN_PASSWORD 未配置' }
+          $params = @{
+            AdminPassword    = $env:MALL_ADMIN_PASSWORD
+            ReconcileChannel = '${{ inputs.reconcileChannel }}'
+          }
+          if ('${{ inputs.reconcileDate }}') { $params.ReconcileDate = '${{ inputs.reconcileDate }}' }
+          & backend/scripts/e2e-nightly.ps1 @params
+
+      - name: Upload smoke logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-nightly-logs
+          path: backend/logs/e2e-nightly-*.log
+          if-no-files-found: ignore
+          retention-days: 14

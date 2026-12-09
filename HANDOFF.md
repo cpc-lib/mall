@@ -2,7 +2,21 @@
 
 > 交接说明。开工前请先读本文件、`OPTIMIZE.md`、`ISSUE.md`。
 
-## 最近一次交接：DM8 同实例多 schema 拆分与本地迁移演练（2026-12-09）
+## 最近一次交接：剩余待办推进——秒杀异步验证与 self-hosted E2E 流水线（2026-12-09）
+
+- 改了什么/为什么：推进两项 ISSUE 待办，未改 Java 业务代码。
+  1. 「秒杀异步链路端到端未验证」：在真实 RabbitMQ/Redis/DM8（多 schema）环境验证「Redis Lua 预扣 → MQ 投递 → 异步建单 → 结果轮询」与业务失败回补。
+  2. 「E2E 进入 CI 流水线」：新增 `.github/workflows/e2e-self-hosted.yml`，以 self-hosted Windows runner 承载严格冒烟（GitHub 托管 runner 不承载 DM8），`workflow_dispatch` 触发、可选 `rebuild`、健康等待、执行 `e2e-nightly.ps1 -Strict`、上传日志 artifact；README CI 与冒烟章节同步。
+- 关键文件：`backend/scripts/seckill-async-verify.ps1`（新增，18 项断言）、`.github/workflows/e2e-self-hosted.yml`（新增）、`README.md`、`ISSUE.md`。
+- 验证结果：秒杀验证仓库脚本实跑 18/18 PASS（详见下段）；workflow 通过 YAML 解析校验，首次实跑需仓库配置 self-hosted runner 与 `MALL_ADMIN_PASSWORD` secret。
+- 秒杀验证明细：
+  - 场景 A：受理返回 `QUEUED`（证明未走同步回退）→ 轮询 `SUCCESS` 得 `orderNo`；`MALL_ORDER.T_ORDER_INFO` 与 `T_SECKILL_ORDER(CREATED)` 落库；DB 活动配额与 Redis `seckill:stock:{id}` 均 2→1；Redis 结果 key 回写 SUCCESS；`T_CONSUMER_DEDUPE` 记录 `order.seckill-order-create + requestId`；`seckill.order.create.queue` 与失败队列均为 0。
+  - 场景 B：DB 可用配额置 0（Redis 仍预热 1）使消费者业务拒绝 → 轮询 `FAILED`（"秒杀库存不足，已抢光"）；Redis 预扣回补为 1；无秒杀订单；DB 配额保持 0 未二次回补；去重表仍记录（防重复回补）；失败队列为空。
+- 注意：验证会产生测试用户（`seckill_async_*`）、活动（结束后已 DISABLED）与订单，订单按 3 分钟超时自动关单并回补配额，属正常测试数据。
+- 其余 ISSUE 待办仍受环境限制：秒杀 P99/零超卖需真实压测；PayPal/微信/支付宝/YunGouOS 回调与拉单缺真实凭据；CATEGORY 券依赖运营维护 SPU 品类；Stripe 本地 Webhook 生产应改 Dashboard 端点。
+- 回滚点：仅新增脚本/工作流与文档，删除 `backend/scripts/seckill-async-verify.ps1`、`.github/workflows/e2e-self-hosted.yml` 并回退 README/ISSUE/HANDOFF 即可。未 commit。
+
+## 上一轮交接：DM8 同实例多 schema 拆分与本地迁移演练（2026-12-09）
 
 - 改了什么/为什么：完成 ISSUE「按限界上下文拆分 DM8 schema/实例（OPTIMIZE #7）」，在同一 DM8 实例内为 7 个领域服务建立独立 schema 与独立账号，数据库层形成限界上下文边界；不拆独立实例、不加跨 schema 授权/视图（已核对无跨域直读）。
   - `backend/env/sql/dm8/schema.sql`：新增 `-- @@schema <NAME>` 归属标记与 `-- @@seed start/end` 种子区间；顶部 DROP 按 schema 分组；`t_local_message`/`t_consumer_dedupe` 改为 7 份（每域各一份，带 DROP）；Seata Saga 三表归 `MALL_ORDER`，Seata TC 三表与 `distributed_lock` 留 `SYSDBA`（TC 以 DB 模式启动需要，修正了计划中把 `distributed_lock` 放 `MALL_ORDER` 的笔误）。

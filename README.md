@@ -907,6 +907,8 @@ npm run build
 
 `.github/workflows/ci.yml` 在 push 到 `main` 与 PR 时执行，`concurrency` 自动取消旧流水线防止快速连续推送浪费 Runner：后端 `mvn -B -ntp -T 1C clean test`（并行安静构建，`timeout-minutes: 15`，JDK 21）；前端矩阵（`timeout-minutes: 10`）：`user-ui` 与 `admin-ui` 各执行 `npm ci` → `npm run test:logic`（Node 原生 `node --test`，`admin-ui` 从本次起也开启） → `npm run build`。流水线不启动 DM8 / Redis / RabbitMQ，因此只覆盖编译与纯逻辑/架构测试。
 
+`.github/workflows/e2e-self-hosted.yml` 补充严格端到端冒烟：`workflow_dispatch` 手动触发，运行在 `[self-hosted, windows]`，复用 runner 上常驻的 10 个服务与中间件（`rebuild=true` 时先 `mvn -DskipTests package` 并重启），随后等待全部健康、执行 `backend/scripts/e2e-nightly.ps1 -Strict` 并上传 `backend/logs/e2e-nightly-*.log` artifact。需要在仓库配置 self-hosted Windows runner 与 `MALL_ADMIN_PASSWORD` secret；对账渠道/账单日可在触发时覆盖。
+
 ## 12. 重要接口分组
 
 后端当前有 27 个对外 Controller（user-bff 5、admin-bff 6、order-service 4、payment-service 6、refund-service 6）与 6 个内部契约 Controller，主要前缀如下：
@@ -2689,7 +2691,7 @@ powershell -ExecutionPolicy Bypass -File backend/scripts/register-nightly-e2e.ps
 powershell -ExecutionPolicy Bypass -File backend/scripts/register-nightly-e2e.ps1 -Unregister
 ```
 
-该链路不放入 GitHub 托管 runner：DM8 JDBC 驱动与 Nacos 达梦 Mapper 插件未纳入仓库，且 10 个 JVM 加中间件超出托管 runner 的 7GB 内存上限。
+该链路不放入 GitHub 托管 runner：DM8 JDBC 驱动与 Nacos 达梦 Mapper 插件未纳入仓库，且 10 个 JVM 加中间件超出托管 runner 的 7GB 内存上限。已提供 `.github/workflows/e2e-self-hosted.yml` 作为流水线入口：在已初始化 DM8 多 schema 的 Windows self-hosted runner 上，通过 GitHub Actions「E2E Smoke (self-hosted) → Run workflow」手动执行同一套严格冒烟，日志以 artifact 留存。
 
 数据库集成测试（可选，真实 DM8，默认不执行）：
 
