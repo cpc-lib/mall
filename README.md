@@ -1592,6 +1592,10 @@ ClearCart         清理购物车已选项
 库存预占以 `uk_reservation_order_product(order_no, product_id)` 为幂等闸门（预占早于落单，`order_item_id` 允许为空），
 同 `orderNo` 已落单时直接返回既有上下文，关单为条件 UPDATE（只关闭 `WAIT_PAY + UNPAID` 订单），
 因此重复执行不会产生第二张订单、第二份预占或误关已支付订单。
+已建单但响应装配失败时（`OrderCreatedException`）幂等记录直接推进 `SUCCESS` 而非 `FAILED`，同 key 重试不会再建一单；
+幂等记录回写失败重试一次并告警，记录停留在 `PROCESSING` 时同 key 重试只会被拒绝，不会重复落单。
+用户端购物车按“结算意图指纹”（支付方式/地址/券/已选商品数量）把幂等键存入 `sessionStorage`，同一意图重试复用、成功后清理，
+避免响应丢失后再次点击生成新键；存储被禁用或读取抛 `SecurityError` 时降级为页面内存，不阻断下单。
 
 下单主流程：
 
@@ -1606,7 +1610,7 @@ flowchart TD
     E --> F["ReserveInventory<br/>商品服务 reserveForOrder：available → locked"]
     F --> G["CreateOrder<br/>CheckoutTxService.createOrder：写 t_order_info / t_order_item / Outbox"]
     G --> H["ClearCart<br/>清理购物车已选项"]
-    H --> I["状态机 SUCCEEDED<br/>回读订单详情，返回支付入口"]
+    H --> I["状态机 SUCCEEDED<br/>回读详情；失败仍按已建单置 SUCCESS"]
     F -->|"失败"| X["预占事务回滚<br/>不落单，无需补偿"]
     G -->|"失败"| Y["补偿 CancelOrder → ReleaseInventory"]
     H -->|"失败"| Y
@@ -2569,15 +2573,15 @@ Elasticsearch 以单节点、关闭安全认证运行，仅用于本地开发。
 
 ### 15.19 测试基线
 
-后端 **168 条全绿**：
+后端 **195 条全绿**：
 
 - **纯域策略**（零依赖 JUnit）：`mall-common` `CurrencyPolicyTest`（3 条 ISO 4217 币种规范化、非法币种拦截与渠道默认币种解析）、`mall-product-service` `SpuSpecPolicyTest`（6 条 SPU/属性/销售规格规范化、价格区间与上架守卫）、`mall-order-service` `SalesStatsPolicyTest`（4 条成交率/退单率/坏单率/净收入/客单价与连续月份序列口径）、`CouponPolicyTest`（5 条满减/折扣封顶、适用范围校验与仅适用行按比例分摊尾差）、`SeckillPolicyTest`（2 条活动时间窗与每人限购/库存校验）、`mall-payment-service` `StripeSignPolicyTest`（2 条 Stripe Webhook HMAC-SHA256 签名/重放时间窗校验与 Session ID 解析）、`PayPalAmountPolicyTest`（2 条 PayPal 金额分↔小数串换算与 token 提取）、`YunGouOsSignPolicyTest`（3 条 MD5 签名/验签与回调固定字段校验）、`YunGouOsAmountPolicyTest`（3 条 `BigDecimal` 分↔元边界换算）、`mall-refund-service` `RefundPolicyTest`（8 条尾差与防超退不变量）、`mall-bill-service` `BillBalancedRuleTest`（9 条 balanced 规则：6 条件全满足 + 禁止仅凭净额为 0 判平账）
 - **领域基础设施与鉴权拦截**（Mockito mock 协作对象）：`mall-common` `FenceTokenHolderTest`（5 条 ThreadLocal 栈语义）、`AuthInterceptorTest`（4 条白名单默认拒绝、账单与渠道退款查询仅管理员、支付回调免登录）、`InternalAuthSignerTest`（1 条内部 HMAC-SHA256 签名与 ±60s 防重放）、`SecretCipherTest`（2 条 AES-256-GCM 加密/随机 IV/幂等与历史明文兼容）；`mall-gateway` `RateLimitGlobalFilterTest`（1 条秒杀与领券热点限流）；`mall-infra` `RedissonDistributedLockTemplateTest`（6 条锁获取/释放与异常兜底）、`LocalMessageSendJobTest`（3 条域隔离锁键）、`LocalMessageServiceImplTest`（4 条指数退避、超限 FAILED 与 ACK 后 SENT）
-- **应用服务状态机与访问守卫**（Mockito mock 多依赖）：`mall-product-service` `InventoryServiceImplTest`（16 条）、`mall-order-service` `SalesStatsServiceImplTest`（3 条总览聚合、连续月份补零、渠道占比、日期校验与商品排序白名单）、`mall-payment-service` `PaymentSuccessServiceImplTest`（4 条）、`PaymentChannelServiceImplTest`（3 条凭据脱敏）、`YunGouOsPayServiceImplTest`（4 条 Native 下单、回调验签与金额校验、超时防误关、渠道退款）、`StripePayServiceImplTest`（8 条 Checkout Session 下单、Apple Pay 自动复用 Stripe 密钥、支付/退款 Webhook 验签与非法签名拦截、超时过期关单、渠道退款）、`PayPalPayServiceImplTest`（6 条 Orders v2 下单、查单自动 Capture、支付/退款 Webhook 验签与拦截、Capture 退款）、`ChannelBillPullServiceImplTest`（3 条 Stripe/Apple Pay/Google Pay 钱包过滤拉单与 PayPal 支付/退款/手续费分离拉单）、`StripeChannelGatewayImplTest`（2 条从 `payment_method_details.card.wallet.type` 提取钱包类型：支付 Intent 与 expand 后的退款 payment_intent）、`OrderAccessGuardTest`（5 条支付侧订单归属校验）、`mall-user-service` `AuthServiceImplRefreshTest`（7 条，含修改密码后全设备下线）、`mall-bill-service` `BillReconcileServiceImplTest`（5 条：1:N 支付逐笔匹配、双向单边账、金额/状态差异、上海日切与 OPEN 差异防误判平账）、`MultiChannelAutoReconcileServiceTest`（1 条多渠道批量拉账单渠道失败隔离与不平账告警触发）
+- **应用服务状态机与访问守卫**（Mockito mock 多依赖）：`mall-product-service` `InventoryServiceImplTest`（16 条）、`mall-order-service` `SalesStatsServiceImplTest`（3 条总览聚合、连续月份补零、渠道占比、日期校验与商品排序白名单）、`OrderIdempotencyServiceTest`（12 条：缺键/超长拒绝、首次建单回写、SUCCESS 回放、PROCESSING 拒绝、FAILED CAS 重试、同键异报文拒绝、并发插入回放、已建单不置 FAILED、动作失败置 FAILED、回写失败重试并返回结果）、`mall-payment-service` `PaymentSuccessServiceImplTest`（4 条）、`PaymentChannelServiceImplTest`（3 条凭据脱敏）、`YunGouOsPayServiceImplTest`（4 条 Native 下单、回调验签与金额校验、超时防误关、渠道退款）、`StripePayServiceImplTest`（8 条 Checkout Session 下单、Apple Pay 自动复用 Stripe 密钥、支付/退款 Webhook 验签与非法签名拦截、超时过期关单、渠道退款）、`PayPalPayServiceImplTest`（6 条 Orders v2 下单、查单自动 Capture、支付/退款 Webhook 验签与拦截、Capture 退款）、`ChannelBillPullServiceImplTest`（3 条 Stripe/Apple Pay/Google Pay 钱包过滤拉单与 PayPal 支付/退款/手续费分离拉单）、`StripeChannelGatewayImplTest`（2 条从 `payment_method_details.card.wallet.type` 提取钱包类型：支付 Intent 与 expand 后的退款 payment_intent）、`OrderAccessGuardTest`（5 条支付侧订单归属校验）、`mall-user-service` `AuthServiceImplRefreshTest`（7 条，含修改密码后全设备下线）、`mall-bill-service` `BillReconcileServiceImplTest`（5 条：1:N 支付逐笔匹配、双向单边账、金额/状态差异、上海日切与 OPEN 差异防误判平账）、`MultiChannelAutoReconcileServiceTest`（1 条多渠道批量拉账单渠道失败隔离与不平账告警触发）
 - **定时任务、Saga 定义/历史清理、CQRS 刷新、SQL 冒烟与 MQ 消费者**：`mall-order-service` `AutoReceiptSchedulerTest`（2 条单批失败隔离）、`CheckoutSagaDefinitionTest`（1 条预占前移顺序）、`SagaHistoryCleanupServiceImplTest`（4 条：空候选短路、先删状态明细再删实例、终态 CAS 数量不一致抛异常回滚、非空批次循环直到查空）、`SalesDailyStatRefreshServiceTest`（2 条 CQRS 销售日宽表锁内刷新与非法日期拦截）、`OrderMapperXmlSmokeTest`（1 条全量 MyBatis Mapper XML 解析与 DM8 方言合规校验）、`PaymentSucceededConsumerTest`（1 条已关单晚到支付及业务→去重→ACK 顺序）；`mall-cart-service` `CartServiceImplTest`（3 条批量快照、规格透传与父 SPU 下架不可售拦截）
 - **架构守护**：7 个领域服务各有 `*DomainArchitectureTest`（各 2 条 ArchUnit 规则，domain 隔离 + application 不反向依赖）
 
-前端逻辑测试 **26 条全绿**：`user-ui` 13 条（refresh-single-flight、refund-quota、auth-store、sku-spec 规格匹配）；`admin-ui` 13 条（refresh-single-flight、sales-stats 金额/比率/柱图高度与查询参数、库存 Excel AOA 校验与 Luckysheet 转换、spu-matrix 多规格矩阵生成）。
+前端逻辑测试 **33 条全绿**：`user-ui` 20 条（refresh-single-flight、refund-quota、auth-store、sku-spec 规格匹配、checkout-idempotency 幂等键复用/清理/存储降级）；`admin-ui` 13 条（refresh-single-flight、sales-stats 金额/比率/柱图高度与查询参数、库存 Excel AOA 校验与 Luckysheet 转换、spu-matrix 多规格矩阵生成）。
 
 命令：
 
@@ -2601,7 +2605,7 @@ npm run test:logic
 ```
 
 端到端冒烟（可选，需本地启动 `mall-gateway` 与各领域服务）：
-`backend/scripts/e2e-smoke.ps1` 先验证网关健康检查、管理员登录、券/秒杀查询、销售统计总览与 CQRS 日宽表刷新、对账渠道与自动对账；传入 `-UserToken/-ProductId` 后追加交易闭环：领券 → 加购 → 下单 → 管理员线下标记支付成功（替代需真实签名的 Stripe/PayPal Webhook）→ 发货 → 退款申请 → 管理员受理 → 可选渠道拉单对账（`-ReconcileChannel/-ReconcileDate`）→ 交易后刷新销售统计。缺少必要参数或渠道凭据时对应步骤打印 `[SKIP]`，脚本不在 CI 中执行（CI 无 DM8/中间件）。
+`backend/scripts/e2e-smoke.ps1` 先验证网关健康检查、管理员登录、券/秒杀查询、销售统计总览与 CQRS 日宽表刷新、对账渠道与自动对账；传入 `-UserToken/-ProductId` 后追加交易闭环：领券 → 加购 → 下单 → 管理员线下标记支付成功（替代需真实签名的 Stripe/PayPal Webhook）→ 发货 → 退款申请 → 管理员受理 → 可选渠道拉单对账（`-ReconcileChannel/-ReconcileDate`）→ 交易后刷新销售统计。缺少必要参数或渠道凭据时对应步骤打印 `[SKIP]`，`-Strict` 下任何 `[SKIP]` 都视为失败；同一渠道同账单日已导入时，第 15 步查询导入批次确认后按幂等成功处理。
 
 ```powershell
 cd backend/scripts
@@ -2611,6 +2615,16 @@ cd backend/scripts
 .\e2e-smoke.ps1 -AdminPassword "<管理员密码>" -Strict `
   -ReconcileChannel STRIPE -ReconcileDate (Get-Date -Format yyyy-MM-dd)
 ```
+
+夜间自动冒烟（Windows 计划任务，需以管理员 PowerShell 注册一次）：
+`backend/scripts/e2e-nightly.ps1` 以 `-Strict` 调用冒烟脚本（默认对账昨日 STRIPE 账单），退出码与输出写入 `backend/logs/e2e-nightly-*.log`；`register-nightly-e2e.ps1` 注册每日 02:30 的计划任务，管理员密码保存在当前用户环境变量 `MALL_ADMIN_PASSWORD`（HKCU），任务仅在用户登录且后端服务已启动时有效。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File backend/scripts/register-nightly-e2e.ps1 -AdminPassword "<管理员密码>"
+powershell -ExecutionPolicy Bypass -File backend/scripts/register-nightly-e2e.ps1 -Unregister
+```
+
+该链路不放入 GitHub 托管 runner：DM8 JDBC 驱动与 Nacos 达梦 Mapper 插件未纳入仓库，且 10 个 JVM 加中间件超出托管 runner 的 7GB 内存上限。
 
 数据库集成测试（可选，真实 DM8，默认不执行）：
 

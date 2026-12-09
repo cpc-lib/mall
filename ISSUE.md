@@ -9,12 +9,14 @@
 
 - [ ] **秒杀异步链路端到端未验证**：`seckill.order.create.queue` 拓扑与 `SeckillOrderCreateConsumer` 已实现并有单测，但需在真实 RabbitMQ/Redis/DM8 环境验证「预扣 → 投递 → 异步建单 → 结果轮询」与失败回补。
 - [ ] **CATEGORY 券依赖 SPU 品类完整**：结算按 spuId 批量取 `ProductSpu.categoryName`，品类为空时该券不命中；需运营保证品类维护，且每次用券多一次批量远程调用。
-- [ ] **e2e 冒烟不进 CI**：`e2e-smoke.ps1` 已覆盖交易闭环（需用户 Token/商品/渠道凭据），CI 无 DM8 与服务，仍为本地手动执行。
+- [x] **e2e 冒烟不进 CI**：已改为本机 Windows 计划任务夜间自动执行（2026-12-09）。新增 `backend/scripts/e2e-nightly.ps1`（`-Strict` 冒烟 + 日志 `backend/logs/e2e-nightly-*.log` + 退出码，默认对账昨日 STRIPE 账单）与 `register-nightly-e2e.ps1`（每日 02:30，需管理员权限；密码存 HKCU `MALL_ADMIN_PASSWORD`）。`e2e-smoke.ps1` 第 15 步对“同渠道同账单日已导入”按幂等成功处理，避免夜间重跑失败。GitHub 托管 runner 不承载：DM8 驱动/Nacos 达梦插件未入库，10 个 JVM + 中间件超出 7GB 内存。
 - [ ] **外部真实渠道回调未验证**：退款 Webhook 链路已于 2026-12-07 用本地生成的 Stripe 合法签名完成端到端验证（见已解决）；PayPal（官方验签 API）、微信（需商户私钥 + 平台证书）、YunGouOS（需商户号 + 密钥）仍缺真实凭据，接入真实商户后需补验各渠道原始报文。
 - [ ] **Stripe 本地 Webhook 依赖 CLI 常驻**：当前由 `stripe listen`（PID 32708，日志 `backend/logs/stripe-listen.out.log`）转发到 `/api/stripe-pay/webhook`；进程退出后回调不再到达，重启 CLI 若生成新的 `whsec_` 需重新写入渠道（后台保存或 `PUT /api/payment-channel/{id}`）。生产环境应改用 Stripe Dashboard Webhook 端点。
 - [ ] **第 15 步渠道拉单对账仍缺 PayPal/微信/支付宝凭据**：Stripe 已用 `sk_test` 完成真实拉单验证（本地日期下 16 步严格冒烟通过）；PayPal/微信/支付宝仍无凭据，保持 SKIP。验证方式：`-ReconcileChannel STRIPE -ReconcileDate yyyy-MM-dd`。
 
 ## 已解决
+
+- [x] **重复下单幂等缺口（2026-12-09）**：`CheckoutSagaService` 在 Saga 成功后读取详情失败会被标 `FAILED`，同 key 重试会再建一单；前端每次点击都生成新 `Idempotency-Key`，响应丢失后重试也会重复下单。已新增 `OrderCreatedException` 把“已建单”推进 `SUCCESS`，`markSuccess` 失败重试一次并告警；前端按结算意图指纹在 `sessionStorage` 复用幂等键、成功后清理；存储被禁用或抛 `SecurityError` 时降级为页面内存并镜像，不阻断下单。新增后端单测 12 条、前端逻辑测试 7 条，全量回归通过。
 
 - [x] **Stripe 退款列表展开参数错误（2026-12-09）**：`StripeChannelGatewayImpl.listRefundsByTimeRange` 对 `/v1/refunds` 使用 `expand[]=payment_intent`，被 Stripe 拒绝（要求列表项使用 `data.` 前缀），导致 e2e 第 15 步失败。已改为 `expand[]=data.payment_intent`；支付服务 47 条单测通过，重建重启后严格冒烟第 15 步通过。
 
