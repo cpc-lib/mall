@@ -157,4 +157,34 @@
     </plugins>
   </build>
 
+  <profiles>
+    <!-- 数据库集成测试：默认不执行，需显式 -Pdb-it 并准备独立 DM8 schema -->
+    <profile>
+      <id>db-it</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-failsafe-plugin</artifactId>
+            <version>3.5.2</version>
+            <configuration>
+              <!-- Spring Boot repackage 会用 fat jar 替换主产物，显式指定 classes 目录保证集成测试能加载主类 -->
+              <classesDirectory>${project.build.outputDirectory}</classesDirectory>
+              <argLine>-Duser.timezone=Asia/Shanghai</argLine>
+            </configuration>
+            <executions>
+              <execution>
+                <id>db-integration-test</id>
+                <goals>
+                  <goal>integration-test</goal>
+                  <goal>verify</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
+
 </project>

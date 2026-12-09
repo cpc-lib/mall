@@ -74,7 +74,9 @@ existing_required_count() {
 }
 
 # 执行单个 SQL 文件。
-# 执行前在容器内去掉整行注释与空行：disql 脚本模式对“语句 + 空行 + 注释”的组合会误报语法错误。
+# 执行前在容器内去掉 UTF-8 BOM、整行注释与空行，并在脚本开头关闭 disql 替换变量：
+# - schema.sql 带 UTF-8 BOM，拼接到非首行时会被 disql 当作语句内容，导致后续语句语法错误；
+# - JSON 配置中的 &orderNo= 会被 disql 当作替换变量并等待输入，导致初始化挂起。
 run_sql_file() {
   local file="$1"
   local tmp="/tmp/dm8-init-run.sql"
@@ -84,7 +86,17 @@ run_sql_file() {
   out="$(docker exec -e LANG="$DM_LOCALE" -e LC_ALL="$DM_LOCALE" "$DM_CONTAINER" sh -c '
     set -e
     src="$1"; tmp="$2"; bin="$3"; logon="$4"; start="$5"
-    grep -v -e "^[[:space:]]*--" -e "^[[:space:]]*$" "$src" > "$tmp"
+    plain="${tmp}.plain"
+    if [ "$(head -c 3 "$src" | od -An -tx1 | tr -d " \n")" = "efbbbf" ]; then
+      tail -c +4 "$src" > "$plain"
+    else
+      cp "$src" "$plain"
+    fi
+    {
+      echo "SET DEFINE OFF"
+      grep -v -e "^[[:space:]]*--" -e "^[[:space:]]*$" "$plain"
+    } > "$tmp"
+    rm -f "$plain"
     cd "$bin"
     ./disql -S "$logon" "$start"
     rc=$?
