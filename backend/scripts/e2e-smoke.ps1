@@ -8,17 +8,24 @@
     管理员标记支付成功（模拟支付回调，Stripe/PayPal Webhook 需真实渠道签名，默认 SKIP）→
     模拟发货 → 提交退款申请 → 管理员受理退款 → 可选多渠道拉单对账 → 交易后刷新销售统计。
     缺少必要参数时对应步骤打印 [SKIP] 并说明所需参数，不中断脚本。
+    未提供 -UserToken 时自动注册/登录 e2e_smoke 用户，并自动解析收货地址、可售商品与券模板；
+    使用 -Strict 时任何 [SKIP] 都会转为失败，便于 CI 判断。
     运行前请先启动 mall-gateway(8080) 及各领域服务。
 .EXAMPLE
     .\e2e-smoke.ps1 -BaseUrl "http://localhost:8080" -AdminUser "admin" -AdminPassword "YourPassword"
 .EXAMPLE
     .\e2e-smoke.ps1 -AdminPassword "YourPassword" -UserToken $env:MALL_USER_TOKEN -ProductId 1001 -Quantity 1 -AddressId 1 -CouponTemplateId 1
+.EXAMPLE
+    .\e2e-smoke.ps1 -AdminPassword "YourPassword" -Strict -ReconcileChannel STRIPE -ReconcileDate 2026-12-09
 #>
 param(
     [string]$BaseUrl = "http://localhost:8080",
     [string]$AdminUser = "admin",
     [string]$AdminPassword = $env:MALL_ADMIN_PASSWORD,
     [string]$UserToken = $env:MALL_USER_TOKEN,
+    [string]$UserUsername = "",
+    [string]$UserPassword = "",
+    [switch]$Strict,
     [long]$ProductId = 0,
     [int]$Quantity = 1,
     [long]$AddressId = 0,
@@ -40,6 +47,9 @@ function Step($name, [scriptblock]$action) {
 }
 
 function Skip($name, $reason) {
+    if ($Strict) {
+        throw "[STRICT] $name - $reason"
+    }
     Write-Host "[SKIP ] $name - $reason" -ForegroundColor Yellow
 }
 
@@ -65,7 +75,7 @@ Step "2. 公开商品/领券模板/秒杀活动接口" {
 }
 
 if (-not $AdminPassword) {
-    Write-Host "[SKIP ] 未提供 AdminPassword（可通过 -AdminPassword 或 `$env:MALL_ADMIN_PASSWORD 传入），跳过管理端链路冒烟。" -ForegroundColor Yellow
+    Skip "管理端链路" "未提供 AdminPassword（可通过 -AdminPassword 或 `$env:MALL_ADMIN_PASSWORD 传入）"
     exit 0
 }
 
@@ -104,16 +114,127 @@ if ($TriggerAutoReconcile) {
 
 $orderNo = $null
 $refundNo = $null
+
+# 用户链路自举：未提供 Token 时自动注册/登录，再自动解析地址、商品与券模板。
+if (-not $UserToken) {
+    if (-not $UserPassword) { $UserPassword = "E2e@123456" }
+    if (-not $UserUsername) { $UserUsername = "e2e_smoke" }
+    $UserToken = Step "准备：自动注册/登录测试用户" {
+        $regBody = @{ username = $UserUsername; password = $UserPassword } | ConvertTo-Json
+        try {
+            $null = Invoke-RestMethod -Uri "$BaseUrl/api/auth/register" -Method Post -ContentType "application/json" -Body $regBody -TimeoutSec 10
+        } catch {
+            # 用户已存在时直接走登录
+        }
+        $loginBody = @{ username = $UserUsername; password = $UserPassword } | ConvertTo-Json
+        $login = Invoke-RestMethod -Uri "$BaseUrl/api/auth/login" -Method Post -ContentType "application/json" -Body $loginBody -TimeoutSec 10
+        if ($login.code -ne 0 -or -not $login.data.accessToken) {
+            throw "测试用户登录失败: $($login | ConvertTo-Json -Compress)"
+        }
+        return $login.data.accessToken
+    }
+}
+
 $userHeaders = @{ Authorization = "Bearer $UserToken" }
 
-if (-not $UserToken) {
-    Skip "8. 领取优惠券" "需要 -UserToken（用户登录后的 Access Token）"
-} elseif ($CouponTemplateId -le 0) {
-    Skip "8. 领取优惠券" "需要 -CouponTemplateId（可领取券模板 ID）"
+if ($UserToken -and $AddressId -le 0) {
+    $AddressId = Step "准备：解析/创建收货地址" {
+        $list = Invoke-RestMethod -Uri "$BaseUrl/api/user/address/list" -Method Get -Headers $userHeaders -TimeoutSec 10
+        if ($list.code -eq 0 -and $list.data -and $list.data.Count -gt 0) {
+            return $list.data[0].id
+        }
+        $addr = @{
+            receiverName  = "E2E"
+            receiverPhone = "13800000000"
+            province      = "北京市"
+            city          = "北京市"
+            district      = "朝阳区"
+            detail        = "端到端冒烟测试地址"
+            isDefault     = "1"
+        } | ConvertTo-Json
+        $created = Invoke-RestMethod -Uri "$BaseUrl/api/user/address" -Method Post -Headers $userHeaders -ContentType "application/json" -Body $addr -TimeoutSec 10
+        if ($created.code -ne 0 -or -not $created.data.id) {
+            throw "创建收货地址失败: $($created | ConvertTo-Json -Compress)"
+        }
+        return $created.data.id
+    }
+}
+
+# 先选券模板，再按券门槛挑选商品；自动流程下金额或范围不满足时不使用该券。
+$autoCoupon = $false
+$couponMinOrderAmount = 0
+$couponScopeType = ""
+$productPrice = 0
+
+if ($CouponTemplateId -le 0) {
+    try {
+        $tpl = Step "准备：自动选择可领取券模板" {
+            $resp = Invoke-RestMethod -Uri "$BaseUrl/api/coupons/templates" -Method Get -TimeoutSec 10
+            $first = $resp.data | Where-Object { $_.id } | Select-Object -First 1
+            if (-not $first) { throw "没有可领取的券模板" }
+            return $first
+        }
+        if ($tpl) {
+            $CouponTemplateId = [long]$tpl.id
+            $couponMinOrderAmount = [int]$tpl.minOrderAmount
+            $couponScopeType = [string]$tpl.scopeType
+            $autoCoupon = $true
+        }
+    } catch {
+        Write-Host "[WARN ] 未能自动选择券模板：$($_.Exception.Message)" -ForegroundColor DarkYellow
+    }
+}
+
+if ($ProductId -le 0) {
+    $picked = Step "准备：自动选择可售商品" {
+        $page = Invoke-RestMethod -Uri "$BaseUrl/api/product/page?page=1&size=50" -Method Get -TimeoutSec 10
+        if ($page.code -ne 0 -or -not $page.data.records) {
+            throw "商品列表查询失败: $($page | ConvertTo-Json -Compress)"
+        }
+        $sellable = @($page.data.records | Where-Object {
+            $_.stock -gt 0 -and $_.productStatus -eq "ENABLED"
+        })
+        if ($sellable.Count -eq 0) { throw "没有可用库存的已上架商品" }
+        $eligible = @($sellable | Where-Object { ($_.price * $Quantity) -ge $couponMinOrderAmount })
+        if ($eligible.Count -gt 0) {
+            return ($eligible | Sort-Object price | Select-Object -First 1)
+        }
+        return ($sellable | Sort-Object price | Select-Object -First 1)
+    }
+    $ProductId = [long]$picked.id
+    $productPrice = [int]$picked.price
+}
+
+if ($CouponTemplateId -le 0) {
+    Skip "8. 领取优惠券" "没有可领取的券模板"
 } else {
-    Step "8. 领取优惠券" {
+    $coupon = Step "8. 领取优惠券" {
         $resp = Invoke-RestMethod -Uri "$BaseUrl/api/coupons/$CouponTemplateId/claim" -Method Post -Headers $userHeaders -TimeoutSec 10
-        if ($resp.code -ne 0) { throw "领券失败: $($resp.message)" }
+        if ($resp.code -eq 0 -and $resp.data.id) {
+            return $resp.data
+        }
+        Write-Host "[WARN ] 领券未成功（$($resp.message)），尝试复用已有未使用券。" -ForegroundColor DarkYellow
+        $mine = Invoke-RestMethod -Uri "$BaseUrl/api/coupons/mine?status=UNUSED" -Method Get -Headers $userHeaders -TimeoutSec 10
+        return ($mine.data | Where-Object { $_.id } | Select-Object -First 1)
+    }
+    $UserCouponId = if ($coupon -and $coupon.id) { [long]$coupon.id } else { 0 }
+    if ($autoCoupon -and $UserCouponId -gt 0) {
+        $couponMin = [int]$coupon.minOrderAmount
+        if ($couponScopeType -ne "ALL" -or $productPrice -le 0 -or ($productPrice * $Quantity) -lt $couponMin) {
+            $UserCouponId = 0
+            Write-Host "[WARN ] 商品金额未达券门槛或券范围不匹配，本次下单不使用优惠券。" -ForegroundColor DarkYellow
+        }
+    }
+}
+
+if ($UserToken) {
+    Step "准备：清空购物车" {
+        $cart = Invoke-RestMethod -Uri "$BaseUrl/api/cart" -Method Get -Headers $userHeaders -TimeoutSec 10
+        if ($cart.code -eq 0 -and $cart.data) {
+            foreach ($item in $cart.data) {
+                Invoke-RestMethod -Uri "$BaseUrl/api/cart/item/$($item.productId)" -Method Delete -Headers $userHeaders -TimeoutSec 10 | Out-Null
+            }
+        }
     }
 }
 

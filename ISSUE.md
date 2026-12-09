@@ -12,9 +12,19 @@
 - [ ] **e2e 冒烟不进 CI**：`e2e-smoke.ps1` 已覆盖交易闭环（需用户 Token/商品/渠道凭据），CI 无 DM8 与服务，仍为本地手动执行。
 - [ ] **外部真实渠道回调未验证**：退款 Webhook 链路已于 2026-12-07 用本地生成的 Stripe 合法签名完成端到端验证（见已解决）；PayPal（官方验签 API）、微信（需商户私钥 + 平台证书）、YunGouOS（需商户号 + 密钥）仍缺真实凭据，接入真实商户后需补验各渠道原始报文。
 - [ ] **Stripe 本地 Webhook 依赖 CLI 常驻**：当前由 `stripe listen`（PID 32708，日志 `backend/logs/stripe-listen.out.log`）转发到 `/api/stripe-pay/webhook`；进程退出后回调不再到达，重启 CLI 若生成新的 `whsec_` 需重新写入渠道（后台保存或 `PUT /api/payment-channel/{id}`）。生产环境应改用 Stripe Dashboard Webhook 端点。
-- [ ] **第 15 步渠道拉单对账需真实凭据**：`/api/reconciliation/bill/pull` 真实访问 Stripe/PayPal/支付宝/微信 API。STRIPE 的 `sk_test` 已于 2026-12-09 配置，可用于 Stripe 渠道拉单验证；PayPal/微信/支付宝仍无凭据，保持 SKIP。验证方式：`-ReconcileChannel STRIPE -ReconcileDate yyyy-MM-dd`。
+- [ ] **第 15 步渠道拉单对账仍缺 PayPal/微信/支付宝凭据**：Stripe 已用 `sk_test` 完成真实拉单验证（本地日期下 16 步严格冒烟通过）；PayPal/微信/支付宝仍无凭据，保持 SKIP。验证方式：`-ReconcileChannel STRIPE -ReconcileDate yyyy-MM-dd`。
 
 ## 已解决
+
+- [x] **Stripe 退款列表展开参数错误（2026-12-09）**：`StripeChannelGatewayImpl.listRefundsByTimeRange` 对 `/v1/refunds` 使用 `expand[]=payment_intent`，被 Stripe 拒绝（要求列表项使用 `data.` 前缀），导致 e2e 第 15 步失败。已改为 `expand[]=data.payment_intent`；支付服务 47 条单测通过，重建重启后严格冒烟第 15 步通过。
+
+- [x] **E2E 冒烟去 SKIP 化（2026-12-09）**：`e2e-smoke.ps1` 支持自动注册/登录 `e2e_smoke`、自动解析/创建地址、按券门槛选商品、券复用、购物车清理，并新增 `-Strict`（SKIP 即失败）。严格模式 16 步全部 PASS，覆盖交易闭环与 STRIPE 真实拉单对账。
+
+- [x] **`init-dm8-sql.sh` 的 `&orderNo` 与 BOM 问题（2026-12-09）**：`run_sql_file` 现在先检测并剥离 UTF-8 BOM，再在脚本首行写入 `SET DEFINE OFF`，避免 `disql` 把 JSON 中的 `&orderNo=` 当作替换变量等待输入。验证：`bash -n` 通过；在容器内用带 BOM + `&orderNo` 的冒烟 SQL 执行，返回字面值、退出码 0，且对象落在 `MALL_IT`，未触碰 SYSDBA 业务表。
+
+- [x] **DM8 数据库集成测试骨架（2026-12-09）**：父 POM 新增 `db-it` profile（Failsafe，默认 `mvn test` 不执行），新增 `Dm8ItSupport` 与 `ProductStockMapperIT` 4 条用例（预占可用转锁定、库存不足不扣减、事务回滚、`biz_no` 唯一键），并新增 `backend/scripts/init-it-db.ps1` 初始化独立 `MALL_IT` schema。验证：`mvn verify -Pdb-it -pl mall-product-service -am` 4/4 通过；默认 `mvn test -pl mall-product-service -am` 26 条通过且不含 IT。运行需 `MALL_IT_DB_URL/USER/PASSWORD` 环境变量；Failsafe 需显式 `<classesDirectory>` 规避 Spring Boot fat jar 遮蔽主类。
+
+- [x] **`mvn clean` 被运行中 JAR 锁定（2026-12-09）**：IDEA 执行 `clean` 时 `mall-user-service-*.jar` 被服务进程占用而失败。已新增 `backend/scripts/start-services.ps1` / `stop-services.ps1`（UTF-8 BOM，仅匹配 `backend/mall-*/target` 的 `java -jar`），按“停服务 → clean → package（JDK21）→ 启动”完成恢复，10 个服务健康检查全部 UP。后续 clean 前先执行停止脚本，或改用 `spring-boot:run`/不带 clean 的 `package`。
 
 - [x] **Nacos 二次语义核对（2026-12-07）**：11/11 配置仍与仓库备份一致且仅 public 命名空间。语义比对发现 product `stock.import.storage` 在 Nacos 为 `minio`，而本地默认与运行参数均为 `local` 且 MinIO 不可达；已统一为 `${STOCK_IMPORT_STORAGE:local}` 并回读确认，消除重启丢失 CLI 覆盖后库存导入失败的隐患。`order.saga.recovery-*` 为无代码引用的无效残留，保留不动。
 

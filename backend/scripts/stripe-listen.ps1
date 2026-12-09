@@ -1,4 +1,4 @@
-# Stripe 本地 Webhook 转发
+﻿# Stripe 本地 Webhook 转发
 # 用法：在 PowerShell 中执行本脚本，保持窗口打开；关闭窗口后本地回调转发失效。
 # 说明：API Key 已保存在 Stripe CLI 配置中，无需再次传入；同一台机器重启后 whsec 不变。
 

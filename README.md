@@ -727,6 +727,13 @@ mvn -pl mall-admin-bff spring-boot:run
 mvn -pl mall-gateway spring-boot:run
 ```
 
+已打包出 `target/*.jar` 时，也可用仓库脚本一键启停（Windows PowerShell）。注意 JAR 方式会占用 `target`，执行 `mvn clean` 前需先停止服务：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File backend/scripts/start-services.ps1
+powershell -ExecutionPolicy Bypass -File backend/scripts/stop-services.ps1
+```
+
 访问：
 
 ```text
@@ -2599,7 +2606,32 @@ npm run test:logic
 ```powershell
 cd backend/scripts
 .\e2e-smoke.ps1 -AdminPassword "<管理员密码>" -UserToken $env:MALL_USER_TOKEN -ProductId 1001 -Quantity 1 -AddressId 1 -CouponTemplateId 1
+
+# 推荐：自动注册/登录 e2e_smoke 用户，自动解析地址、商品与券模板；-Strict 下任何 SKIP 都失败
+.\e2e-smoke.ps1 -AdminPassword "<管理员密码>" -Strict `
+  -ReconcileChannel STRIPE -ReconcileDate (Get-Date -Format yyyy-MM-dd)
 ```
+
+数据库集成测试（可选，真实 DM8，默认不执行）：
+
+- 初始化独立 schema（默认 `MALL_IT`，拒绝在 `SYSDBA` 上执行破坏性脚本）：
+
+```powershell
+$env:DM_SYSDBA_PWD = "<SYSDBA 密码>"
+powershell -ExecutionPolicy Bypass -File backend/scripts/init-it-db.ps1
+```
+
+- 运行集成测试（`*IT` 由 Failsafe 在 `verify` 阶段执行，默认 `mvn test` 不会加载）：
+
+```powershell
+$env:MALL_IT_DB_URL = "jdbc:dm://127.0.0.1:5236?schema=MALL_IT"
+$env:MALL_IT_DB_USER = "SYSDBA"
+$env:MALL_IT_DB_PASSWORD = "<SYSDBA 密码>"
+cd backend
+mvn verify -Pdb-it -pl mall-product-service -am
+```
+
+当前骨架覆盖库存预占 CAS（可用转锁定、库存不足不扣减）、事务回滚与 `t_inventory_transaction.biz_no` 唯一键；测试数据在每个用例结束后清理。
 
 ### 15.20 修改核心链路前必须掌握的规则
 
