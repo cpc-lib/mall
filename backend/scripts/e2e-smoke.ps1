@@ -310,7 +310,18 @@ if (-not $ReconcileChannel -or -not $ReconcileDate) {
     Step "15. 多渠道拉单对账" {
         $body = @{ channelCode = $ReconcileChannel; billDate = $ReconcileDate } | ConvertTo-Json
         $resp = Invoke-RestMethod -Uri "$BaseUrl/api/reconciliation/bill/pull" -Method Post -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 60
-        if ($resp.code -ne 0) { throw "渠道拉单对账失败: $($resp.message)" }
+        if ($resp.code -ne 0) {
+            # 同一渠道同账单日已导入属于幂等结果（重复执行/夜间任务不应失败），确认存在批次后按通过处理。
+            $imports = Invoke-RestMethod -Uri "$BaseUrl/api/reconciliation/imports?billDate=$ReconcileDate&page=1&size=100" -Method Get -Headers $headers -TimeoutSec 15
+            $hit = @($imports.data.records | Where-Object {
+                $_.channelCode -eq $ReconcileChannel -and $_.billDate -eq $ReconcileDate -and $_.billType -eq "TRADE"
+            })
+            if ($imports.code -eq 0 -and $hit.Count -gt 0) {
+                Write-Host "[NOTE ] $ReconcileChannel $ReconcileDate 账单已导入（批次 $($hit[0].importNo)），按幂等成功处理。" -ForegroundColor DarkGray
+                return
+            }
+            throw "渠道拉单对账失败: $($resp.message)"
+        }
     }
 }
 
