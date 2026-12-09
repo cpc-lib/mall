@@ -808,6 +808,46 @@ http://localhost:3002
 
 前端请求基地址由 `VITE_API_BASE_URL` 控制：开发环境未设置时默认 `http://localhost:8080`；生产构建未设置时使用同源空 baseURL（由 Nginx 反向代理 `/api`），不会回退到访问者本机 `localhost`。管理端“前台首页”跳转地址可用 `VITE_USER_UI_URL` 覆盖（默认 `http://localhost:3000`）。
 
+### 10.6 Stripe CLI 与本地 Webhook 调试
+
+本地收银台使用 Stripe Checkout 托管支付，支付成功与退款结果依赖 Stripe Webhook 异步回调。`localhost` 无法被 Stripe 直接访问，开发时需通过 Stripe CLI 建立本地转发。
+
+安装方式以官方文档为准：<https://docs.stripe.com/stripe-cli>
+
+- **Windows**：`scoop install stripe`；或从 [GitHub Releases](https://github.com/stripe/stripe-cli/releases) 下载 `stripe_*_windows_x86_64.zip` 解压后使用。
+- **macOS**：`brew install stripe/stripe-cli/stripe`。
+- **Linux**：按官方文档使用 apt/yum 或下载二进制包。
+
+登录 Stripe CLI（二选一）：
+
+```powershell
+# 交互式登录（浏览器授权）
+stripe login
+
+# 或直接使用 Stripe Dashboard 的测试密钥，无需交互登录
+stripe listen --api-key sk_test_xxx
+```
+
+启动本地转发（仓库已提供脚本 [backend/scripts/stripe-listen.ps1](backend/scripts/stripe-listen.ps1)）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File backend/scripts/stripe-listen.ps1
+```
+
+等价命令：
+
+```powershell
+stripe listen --forward-to http://127.0.0.1:8080/api/stripe-pay/webhook --events "checkout.session.completed,checkout.session.async_payment_succeeded,refund.created,refund.updated,charge.refund.updated"
+```
+
+配置签名密钥：
+
+1. CLI 启动后会输出 `whsec_...`，复制到管理后台“支付配置 → STRIPE → Stripe Webhook Secret”，保存后自动重载缓存；直接改库时需调用 `POST /api/payment-config/reload`。
+2. `whsec_...` 只能由 Stripe 生成，不要自行编造；CLI 进程需保持运行，关闭后本地回调不再送达。
+3. 测试支付使用卡号 `4242 4242 4242 4242`，任意未来有效期与 CVC。
+
+生产环境改用 Dashboard 端点：Developers → Webhooks → Add endpoint，URL 填 `https://<你的域名>/api/stripe-pay/webhook`，勾选同一组事件，创建后在 Signing secret 处 Reveal 并填入支付配置。测试模式入口：<https://dashboard.stripe.com/test/webhooks>。
+
 ## 11. 测试与构建
 
 ### 后端
