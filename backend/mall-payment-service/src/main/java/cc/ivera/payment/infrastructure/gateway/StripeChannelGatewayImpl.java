@@ -189,7 +189,7 @@ public class StripeChannelGatewayImpl implements StripeChannelGateway {
         for (int page = 0; page < 20; page++) {
             String path = "/v1/refunds?limit=100&created[gte]=" + startEpochSec
                 + "&created[lt]=" + endEpochSec
-                + "&expand[]=payment_intent"
+                + "&expand[]=data.payment_intent"
                 + (startingAfter != null ? "&starting_after=" + urlEncode(startingAfter) : "");
             JsonNode root = get(config, path);
             JsonNode data = root.path("data");
