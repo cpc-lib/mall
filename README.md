@@ -36,7 +36,8 @@ interfaces → application → domain ← infrastructure
 - 商品列表（SPU 服务端分页、关键字搜索、单规格/多规格价格区间展示）、商品详情与参数/销售规格选择、SKU 库存展示。
 - 购物车（DM8 `t_cart_item`，由购物车服务统一持久化，展示所选 SKU 规格摘要与双层可售校验）。
 - 收货地址 CRUD、默认地址、三级行政区划级联。
-- 多商品结算、订单快照价、订单查询。
+- 多商品结算、订单快照价、订单查询；订单列表与详情展示优惠券名称和抵扣金额。
+- 优惠券领取与到期前全站站内消息提醒：持久化消息、未读角标、最近消息列表和已读跳转。
 - Stripe / Apple Pay / Google Pay 在线支付（主推）：支持 `STRIPE`、`APPLE_PAY`、`GOOGLE_PAY` 经 Stripe Checkout Session 托管收银台下单（`/api/checkout/orders/{orderNo}/stripe-pay`）、`Stripe-Signature` HMAC-SHA256 Webhook 异步回调（支付 `/api/stripe-pay/webhook`、退款 `/api/stripe-pay/refund/webhook`）、主动查单、超时过期关单与渠道退款（Apple Pay / Google Pay 可自动复用主 `STRIPE` 渠道密钥）。
 - PayPal 在线支付（主推）：原生对接 PayPal REST API v2（Orders v2 下单与自动 Capture `/api/checkout/orders/{orderNo}/paypal-pay`、官方验签 Webhook 支付 `/api/paypal-pay/webhook` 与退款 `/api/paypal-pay/refund/webhook`、主动查单与 Captures v2 退款）。
 - YunGouOS 聚合支付（已标记废弃 `@Deprecated`，代码与历史订单兼容保留）：支持 `YUNGOUOS_WXPAY`（微信扫码）与 `YUNGOUOS_ALIPAY`（支付宝扫码）的 Native 下单、MD5 异步回调验签、主动查单、超时关单、退款与退款状态同步。
@@ -66,6 +67,9 @@ interfaces → application → domain ← infrastructure
 - 密码重置申请列表（服务端分页，待处理优先）、受理/拒绝、管理员直接重置密码。
 - 支付渠道和支付应用配置维护（应用列表服务端分页）、缓存刷新。
 - 多渠道对账管理：支持从 Stripe / Apple Pay / Google Pay / PayPal / 支付宝 / 微信支付主动 API 拉取交易流水并自动双向逐笔核对，支持 T+1 凌晨定时自动批量拉账对账（`mall.reconcile.auto-pull.enabled=true`）、手动一键触发（`POST /api/reconciliation/bill/auto-run`）与不平账 Webhook 告警（`mall.reconcile.alert.webhook-url`），同时保留微信交易账单 XLSX 上传对账、差异查看、重跑与人工标记处理。
+- 资金/结算账核对：`t_payout` 登记渠道结算净额与手续费，`t_payout_reconcile_discrepancy` 记录“实际结算净额 - 交易账预期净额（含手续费）”差异，与交易账账账核对严格分离；管理端对账页提供“结算账”抽屉汇总、Payout 登记与差异查看。
+- 账单多币种：渠道拉单为每条流水携带真实币种（Stripe 按渠道配置、PayPal 默认 `USD`、支付宝/微信 `CNY`），同一批次出现多币种直接拒绝核对，汇总返回批次币种，避免跨币种金额直接相加。
+- 网关热点营销防护：秒杀下单与领券通过 Redis Lua 令牌桶按 IP、登录用户（本地校验 Access Token 签名解析 `uid`）与活动/资源（`/api/seckill/{id}/order`、`/api/coupons/{id}/claim`）三维限流，多网关实例共享配额，超限返回 429；Resilience4j 对下游异常、指定 5xx 与超时熔断，统一回退 503 JSON。
 
 ## 3. 交易系统核心设计
 
@@ -301,7 +305,9 @@ REFUND_CHANNEL_DUPLICATE
 
 差异列表支持“核验下钻”：`GET /api/reconciliation/discrepancies/{id}/drilldown` 同时返回渠道账 XLSX 原始行快照、平台 `PaymentOrder/RefundOrder` 候选账本记录，以及业务单号、渠道流水号、金额、状态四个维度的逐项核验结果。渠道流水在下钻时按 `import_id + record_type` 加业务单号/渠道流水号的条件 SQL 直接定位，不加载整批明细；平台账本按 paymentNo/refundNo 集合批量查询。普通账单流水接口不返回 `raw_line`，原始行仅在下钻接口中按需读取，避免大账单列表响应膨胀。批次流水 `GET /api/reconciliation/imports/{importNo}/records`、差异单 `GET /api/reconciliation/imports/{importNo}/discrepancies` 与批次列表 `GET /api/reconciliation/imports` 均为服务端分页（`page`/`size`，默认 1/10，上限 200；流水/差异按 id 升序，批次按 id 倒序），过滤条件与总数在同一 SQL 条件口径下统计。
 
-当前为**交易账账核对**，不把渠道手续费混入净交易额；手续费应在后续资金/结算账单核对中单独处理。幂等防线包括文件 SHA-256、账单日/种类互斥、Redisson 锁、数据库唯一约束、批次状态校验。
+当前主流程为**交易账账核对**，不把渠道手续费混入净交易额；手续费只在独立的**资金/结算账**口径核对（见 15.14.7）。幂等防线包括文件 SHA-256、账单日/种类互斥、Redisson 锁、数据库唯一约束、批次状态校验。
+
+账单批次统一携带 `currency` 与 `exchange_rate` 快照：渠道拉单按渠道配置写入真实币种（Stripe 读取渠道配置，PayPal 默认 `USD`，支付宝/微信 `CNY`），同一渠道同一账单日出现多币种时拉单与对账都会直接拒绝，批次汇总返回 `currency`。当前没有汇率数据源，因此不做跨币种折算，靠“单批次单币种”保证净额不混算。
 
 ## 6. 技术栈
 
@@ -605,6 +611,15 @@ CREATE INDEX idx_bill_record_import_serial
 ON t_bill_record(import_id, channel_serial_no);
 ```
 
+本版本新增资金/结算账与账单手续费字段，存量库还需补齐：
+
+```sql
+ALTER TABLE t_bill_record ADD fee_amount INT DEFAULT 0 NOT NULL;
+COMMENT ON COLUMN t_bill_record.fee_amount IS '渠道手续费(分)，仅资金/结算账核对使用，不计入交易账净额';
+```
+
+`t_payout` 与 `t_payout_reconcile_discrepancy` 两张新表及其索引/触发器 DDL 直接取自最新 `schema.sql` 对应段落；已存在则跳过。`t_payment_channel.key_version` 的升级见支付凭据轮换说明。
+
 前两个组合索引服务于按账单日扫描平台支付/退款成功账，避免数据量增大后对 `paid_time` / `success_time` 做大范围扫描。`idx_bill_record_import_serial` 服务于对账差异下钻：单批流水达到数十万行时，按 `import_id + channel_serial_no` 定位渠道流水，避免批次内顺序扫描；`biz_no` 分支已有 `idx_bill_record_biz_no`。已经存在的字段或索引不要重复执行对应 DDL。
 
 全新环境直接执行最新 `schema.sql` 即可。
@@ -632,7 +647,7 @@ backend/mall-gateway/src/main/resources/logback-spring.xml         # 网关日�
 
 | 配置 | 说明 |
 |---|---|
-| `spring.datasource.*` | DM8 连接；支持 `DM_HOST/DM_PORT/DM_SCHEMA/DM_USERNAME/DM_PASSWORD` |
+| `spring.datasource.*` | DM8 连接；按限界上下文使用独立 schema/账号，支持 `DM_HOST/DM_PORT` 与各域 `DM_<域>_SCHEMA` / `DM_<域>_USER` / `DM_<域>_PASSWORD`（域为 `USER`、`CART`、`PRODUCT`、`ORDER`、`PAYMENT`、`REFUND`、`BILL`），密码未单独设置时回退 `DM_PASSWORD` |
 | `spring.data.redis.*` | Redis |
 | `spring.cloud.nacos.discovery.*` / `spring.cloud.nacos.config.*` | 服务注册与配置中心连接，默认 `127.0.0.1:8848`；`NACOS_ENABLED=false` 时同时关闭注册与配置导入 |
 | `spring.config.import` | `optional:nacos:<应用名>.yaml`；BFF 额外先导入 `classpath:application-core.yml` |
@@ -644,6 +659,9 @@ backend/mall-gateway/src/main/resources/logback-spring.xml         # 网关日�
 | `payment.order.expire-minutes` | 未支付订单超时与 Order Close 延迟队列 TTL |
 | `payment.order.timeout-scan-ms` | 订单服务 `TimeoutOrderCloseScheduler` DB 兜底扫描周期，默认 60000ms |
 | `payment.order.timeout-close-enabled` | 订单超时关单扫描总开关，默认 `true`；多实例部署时可只在一台开启 |
+| `coupon.expiry-notice.enabled` | 优惠券到期站内提醒扫描开关，默认 `true`（`COUPON_EXPIRY_NOTICE_ENABLED`） |
+| `coupon.expiry-notice.ahead-hours` | 到期前提醒窗口，默认 `24` 小时（`COUPON_EXPIRY_NOTICE_AHEAD_HOURS`） |
+| `coupon.expiry-notice.scan-ms` | 优惠券到期提醒扫描周期，默认 `300000ms`（`COUPON_EXPIRY_NOTICE_SCAN_MS`） |
 | `logistics.mock.enabled` | 模拟物流推进任务开关，默认 `true`；生产或接入真实物流时置为 `false` |
 | `order.auto-receipt.enabled` | 送达超时自动确认收货开关，默认 `true`，独立于模拟物流开关 |
 | `order.auto-receipt.timeout-ms` | 送达后等待用户确认收货的时限，默认 `604800000`（7 天） |
@@ -750,10 +768,10 @@ Kibana:       http://localhost:5601          （日志检索，默认 Data View�
 订单服务:      http://localhost:8085          （仅供服务间调用与本地排障）
 支付服务:      http://localhost:8086          （仅供服务间调用与本地排障）
 退款服务:      http://localhost:8087          （仅供服务间调用与本地排障）
-用户服务、购物车服务、商品服务、订单服务、支付服务、退款服务、账单服务与 BFF 端口可用 `SERVER_PORT` 覆盖。默认所有进程向 Nacos 注册并通过服务名互相发现：内部调用由 OpenFeign + LoadBalancer 完成，网关路由使用 `lb://`。需要直连时可显式设置 `USER_SERVICE_BASE_URL`、`CART_SERVICE_BASE_URL`、`PRODUCT_SERVICE_BASE_URL`、`ORDER_SERVICE_BASE_URL`、`PAYMENT_SERVICE_BASE_URL`、`REFUND_SERVICE_BASE_URL`；网关可用 `MALL_USER_BFF_URI`、`MALL_ADMIN_BFF_URI`、`MALL_BILL_SERVICE_URI`、`MALL_ORDER_SERVICE_URI`、`MALL_PAYMENT_SERVICE_URI`、`MALL_REFUND_SERVICE_URI` 覆盖 `lb://` 默认值。`NACOS_ENABLED=false` 时注册与配置导入同时关闭。`/internal/**` 不经过网关。各进程仍同库同 schema，无需执行增量 SQL。
+用户服务、购物车服务、商品服务、订单服务、支付服务、退款服务、账单服务与 BFF 端口可用 `SERVER_PORT` 覆盖。默认所有进程向 Nacos 注册并通过服务名互相发现：内部调用由 OpenFeign + LoadBalancer 完成，网关路由使用 `lb://`。需要直连时可显式设置 `USER_SERVICE_BASE_URL`、`CART_SERVICE_BASE_URL`、`PRODUCT_SERVICE_BASE_URL`、`ORDER_SERVICE_BASE_URL`、`PAYMENT_SERVICE_BASE_URL`、`REFUND_SERVICE_BASE_URL`；网关可用 `MALL_USER_BFF_URI`、`MALL_ADMIN_BFF_URI`、`MALL_BILL_SERVICE_URI`、`MALL_ORDER_SERVICE_URI`、`MALL_PAYMENT_SERVICE_URI`、`MALL_REFUND_SERVICE_URI` 覆盖 `lb://` 默认值。`NACOS_ENABLED=false` 时注册与配置导入同时关闭。`/internal/**` 不经过网关。各领域服务使用独立 DM8 schema/账号（`MALL_USER`、`MALL_CART`、`MALL_PRODUCT`、`MALL_ORDER`、`MALL_PAYMENT`、`MALL_REFUND`、`MALL_BILL`），建号与迁移见第 15 章与 `backend/docs/DAMENG_DM8_OPERATIONS.md`。
 ```
 
-用户服务、商品服务、订单服务、支付服务、退款服务、账单服务与 BFF 端口可用 `SERVER_PORT` 覆盖；BFF 用 `USER_SERVICE_BASE_URL`、`PRODUCT_SERVICE_BASE_URL`、`MALL_PAYMENT_SERVICE_URI`、`REFUND_SERVICE_BASE_URL` 分别指定用户、商品、支付与退款服务地址，订单服务用 `USER_SERVICE_BASE_URL`、`PRODUCT_SERVICE_BASE_URL`、`PAYMENT_SERVICE_BASE_URL` 指定用户、商品与支付服务地址，支付/退款服务用 `ORDER_SERVICE_BASE_URL` 指定订单服务地址，账单服务用 `USER_SERVICE_BASE_URL`、`PAYMENT_SERVICE_BASE_URL`、`REFUND_SERVICE_BASE_URL` 指定用户、支付与退款服务地址。网关分别用 `MALL_USER_BFF_URI`（默认 `http://127.0.0.1:8081`）、`MALL_ADMIN_BFF_URI`（默认 `http://127.0.0.1:8082`）、`MALL_BILL_SERVICE_URI`（默认 `http://127.0.0.1:8088`）、`MALL_ORDER_SERVICE_URI`（默认 `http://127.0.0.1:8085`）、`MALL_PAYMENT_SERVICE_URI`（默认 `http://127.0.0.1:8086`）、`MALL_REFUND_SERVICE_URI`（默认 `http://127.0.0.1:8087`）指定后端地址。`/internal/**` 不经过网关。各进程仍同库同 schema，无需执行增量 SQL。
+用户服务、商品服务、订单服务、支付服务、退款服务、账单服务与 BFF 端口可用 `SERVER_PORT` 覆盖；BFF 用 `USER_SERVICE_BASE_URL`、`PRODUCT_SERVICE_BASE_URL`、`MALL_PAYMENT_SERVICE_URI`、`REFUND_SERVICE_BASE_URL` 分别指定用户、商品、支付与退款服务地址，订单服务用 `USER_SERVICE_BASE_URL`、`PRODUCT_SERVICE_BASE_URL`、`PAYMENT_SERVICE_BASE_URL` 指定用户、商品与支付服务地址，支付/退款服务用 `ORDER_SERVICE_BASE_URL` 指定订单服务地址，账单服务用 `USER_SERVICE_BASE_URL`、`PAYMENT_SERVICE_BASE_URL`、`REFUND_SERVICE_BASE_URL` 指定用户、支付与退款服务地址。网关分别用 `MALL_USER_BFF_URI`（默认 `http://127.0.0.1:8081`）、`MALL_ADMIN_BFF_URI`（默认 `http://127.0.0.1:8082`）、`MALL_BILL_SERVICE_URI`（默认 `http://127.0.0.1:8088`）、`MALL_ORDER_SERVICE_URI`（默认 `http://127.0.0.1:8085`）、`MALL_PAYMENT_SERVICE_URI`（默认 `http://127.0.0.1:8086`）、`MALL_REFUND_SERVICE_URI`（默认 `http://127.0.0.1:8087`）指定后端地址。`/internal/**` 不经过网关。各领域服务使用独立 DM8 schema/账号（`MALL_USER`、`MALL_CART`、`MALL_PRODUCT`、`MALL_ORDER`、`MALL_PAYMENT`、`MALL_REFUND`、`MALL_BILL`），建号与迁移见第 15 章与 `backend/docs/DAMENG_DM8_OPERATIONS.md`。
 
 ### 10.4 启动用户商城
 
@@ -1023,7 +1041,7 @@ flowchart TB
         ABFF["mall-admin-bff :8082<br/>管理端 Controller<br/>不启动 MQ / Scheduler"]
     end
 
-    subgraph DOMAIN["领域服务层（同库同 schema）"]
+    subgraph DOMAIN["领域服务层（同实例多 schema）"]
         USVC["mall-user-service :8083<br/>用户 / 认证 / 收货地址"]
         CSVC["mall-cart-service :8089<br/>购物车 t_cart_item"]
         PSVC["mall-product-service :8084<br/>商品 / 库存四桶"]
@@ -1113,8 +1131,11 @@ flowchart TB
 `mall-order-service`（并中继 `ORDER_CLOSE`、`PAYMENT_LATE_ARRIVED`），退款冲正与退款状态同步在 `mall-refund-service`
 （并中继 `REFUND_SYNC`），支付事件由 `mall-payment-service` 中继（`PAYMENT_SUCCEEDED`、`DUPLICATE_PAYMENT_DETECTED`）；
 `mall-user-bff` 不再执行 Outbox 中继；用户服务、商品服务、账单服务不引入 AMQP、不开启 Scheduling，支付服务配置
-`spring.rabbitmq.listener.simple.auto-startup=false`（只发布不消费）。P3–P7 阶段同库同 schema，
-公开 `/api/**` 契约不变；回滚时部署拆分前制品并停止对应领域服务即可，数据库无需回滚。
+`spring.rabbitmq.listener.simple.auto-startup=false`（只发布不消费）。7 个领域服务在同一 DM8 实例内使用独立
+schema 与账号（`MALL_USER`、`MALL_CART`、`MALL_PRODUCT`、`MALL_ORDER`、`MALL_PAYMENT`、`MALL_REFUND`、`MALL_BILL`），
+`t_local_message`/`t_consumer_dedupe` 每域各一份，Seata TC 三表与 `distributed_lock` 保留在 `SYSDBA`；跨域只通过
+Feign 契约访问，无跨 schema 直读。公开 `/api/**` 契约不变；回滚时恢复旧数据源配置并重启服务即可回到 `SYSDBA`，
+切换窗口内写入新 schema 的数据需按单号补拷或明确丢弃。
 
 前端：
 
@@ -1268,7 +1289,7 @@ PO 属于数据库适配层，不是跨领域数据契约。
 
 ### 15.4 核心数据模型
 
-统一脚本 `backend/env/sql/dm8/schema.sql` 当前创建 29 张表。
+统一脚本 `backend/env/sql/dm8/schema.sql` 当前创建 46 张表。存量库升级优惠券提醒功能时，需按该脚本补建 `t_coupon_notification`、唯一键与索引，再重启 `mall-order-service`。
 
 | 表 | 说明 |
 |---|---|
@@ -1279,6 +1300,7 @@ PO 属于数据库适配层，不是跨领域数据契约。
 | `t_product` | 商品 SKU 物理表（归属 `spu_id`、`spec_key` 唯一组合、价格与四桶库存） |
 | `t_order_info` | 主订单、legacy 状态与多维状态 |
 | `t_order_item` | 订单明细和商品/SKU 规格快照（含 `spu_id`、`sku_spec_text`） |
+| `t_coupon_notification` | 优惠券到期站内消息，`user_coupon_id` 唯一并记录未读/已读状态 |
 | `t_payment_order` | 本地支付尝试单 |
 | `t_payment_deal` | 支付成交事实，`order_no` / `payment_no` 双唯一，订单 1 笔有效成交的最终权威 |
 | `t_payment_info` | 渠道成交支付记录 |
@@ -1292,8 +1314,10 @@ PO 属于数据库适配层，不是跨领域数据契约。
 | `t_refund_info` | 渠道退款记录 |
 | `t_stock_import` | Excel 库存导入记录 |
 | `t_bill_import` | 对账导入批次 |
-| `t_bill_record` | 渠道账单流水 |
-| `t_bill_reconcile_discrepancy` | 对账差异 |
+| `t_bill_record` | 渠道账单流水（含 `currency` / `fee_amount`） |
+| `t_bill_reconcile_discrepancy` | 交易账对账差异 |
+| `t_payout` | 渠道资金结算账单（Payout 净额与手续费） |
+| `t_payout_reconcile_discrepancy` | 资金/结算账差异 |
 | `t_local_message` | Transactional Outbox |
 | `t_consumer_dedupe` | 跨上下文消费去重，`consumer + event_id` 唯一 |
 | `t_user` | 用户 |
@@ -2001,6 +2025,8 @@ seckill.order.failure.exchange
 
 秒杀入口在 Redis Lua 预扣成功后写结果 `QUEUED` 并投递消息；消费者以 `requestId` 去重，成功写 `SUCCESS/orderNo`，业务失败写 `FAILED/reason` 并回补 Redis 预扣。`seckill.async-order.enabled=false` 时回退为同步建单。
 
+网关将 `POST /api/seckill/{id}/order` 与 `POST /api/coupons/{id}/claim` 放在订单通配路由之前，分别执行 IP、userId、activityId 三个独立 `RedisRateLimiter` 令牌桶；每个请求消耗 1 token，任一维度超限返回 429，多实例通过 Redis 共享计数。阈值由各自 Bean 持有，路由只选择 `rate-limiter`，禁止在同一路由堆叠 `redis-rate-limiter.*` 参数（会按 routeId 互相覆盖）。`mall.rate-limit.enabled=false` 时三维均返回 empty key 并跳过 Redis。两条路由还配置 Resilience4j 熔断（20 次窗口、至少 10 次、失败率 50%、5 秒超时、打开 10 秒、半开 3 次），下游异常及 500/502/503/504 触发统一 `forward:/fallback/hot-write`，返回 HTTP 503 与 `{code:503,message:"系统繁忙，请稍后重试",data:null}`。
+
 支付事件拓扑定义在 `mall-infra` 的 `PaymentEventRabbitConfig`，由 `payment.event.topology-enabled=true` 控制，仅在 `mall-payment-service`、`mall-order-service`、`mall-refund-service` 开启；`mall-bill-service` 与两个 BFF 不会因此被动声明队列或连接 RabbitMQ。退款状态同步拓扑（`payment.refund.status-sync.*`）只由 `mall-refund-service` 声明。
 
 #### 15.10.6 退款状态同步 MQ 拓扑
@@ -2064,6 +2090,7 @@ RabbitMQ 不允许用不同 arguments 重新声明同名已有队列。因此旧
 | `MockLogisticsSimulationJob` | `mall-order-service` | 模拟物流状态推进 |
 | `AutoReceiptScheduler` | `mall-order-service` | 每批最多 200 条扫描送达超时且仍待收货、无退款的运单，复用手动确认收货的锁/CAS/库存结转链路；单笔失败不阻塞同批其它运单 |
 | `OrderRequestCleanupScheduler` | `mall-order-service` | 按 `order.request.clean-scan-ms` 周期清理过期 `t_order_request` 幂等记录（每批最多 500 条）；单批失败只记录日志 |
+| `CouponExpiryNoticeScheduler` | `mall-order-service` | 按 `coupon.expiry-notice.scan-ms` 在全局锁内扫描提醒窗口内的未使用券，每批最多 200 条；`user_coupon_id` 唯一键与 `MERGE` 保证一券一提醒，单条失败不阻断整批 |
 | `LocalMessageCleanupScheduler` | `mall-order-service` / `mall-refund-service` / `mall-payment-service` | 按 `local-message.clean-scan-ms` 周期分批（每批最多 500 条）清理 `CONSUMED` 且超过 7 天的 `t_local_message`、超过 30 天的 `t_consumer_dedupe`；全局锁 `scheduler:local-message-cleanup` 保证每轮只有一个实例执行，单批失败只记录日志 |
 | `SagaHistoryCleanupScheduler` | `mall-order-service` | 默认关闭（`order.saga-history.clean-enabled=false`），开启后按 `order.saga-history.clean-scan-ms` 周期分批（每批最多 500 条）清理超过 `order.saga-history.retention-days`（默认 30 天）的成功终态 Saga 根实例（`status=SU`、`compensation_status` 为空、未运行、无子实例）；单批事务内先删 `seata_state_inst` 再条件删 `seata_state_machine_inst`，终态 CAS 校验不一致则回滚；全局锁 `scheduler:saga-history-cleanup` 串行，非成功状态永不自动清理，开启前需先备份 |
 
@@ -2283,6 +2310,33 @@ GET /api/reconciliation/discrepancies/{id}/drilldown
 
 下钻按差异单已有 `biz_no/channel_serial_no/local_biz_no/local_ledger_no/local_serial_no` 定位双方记录。支付侧保留同订单多个 PaymentOrder 候选，不能为了展示方便按 `order_no` 折叠；退款侧通过 `refund_no` 定位，并补充来源 `payment_no` 与支付渠道。普通账单流水 VO 不返回 `raw_line`，避免批量列表携带大文本；只有下钻专用 VO 返回 XLSX 原始行快照用于审计。
 
+#### 15.14.7 资金/结算账核对
+
+资金/结算账与交易账严格分离，避免把渠道手续费、结算净额混入交易净额：
+
+```text
+交易账（只读汇总）
+  t_bill_record
+      ├── 支付总额 sum(PAY.total_amount)
+      ├── 退款总额 sum(REFUND.refund_amount)
+      └── 手续费   sum(fee_amount)
+              ↓
+预期净额 = 支付总额 - 退款总额 - 手续费
+              ↕
+实际结算净额
+  t_payout（status=SUCCESS 的 net_amount 之和）
+              ↓
+差异 = 实际结算净额 - 预期净额
+  ├── 0：平衡；若存在 OPEN 差异单则仍判不平衡
+  └── ≠0：写入 t_payout_reconcile_discrepancy（biz_key 幂等）
+```
+
+- `t_payout`：`payout_no` 平台结算单号、`channel_payout_no` 渠道结算单号（`(channel_code, channel_payout_no)` 幂等）、`gross_amount/fee_amount/net_amount` 均为分，`status` 为 `PENDING/SUCCESS/FAILED`。
+- `t_payout_reconcile_discrepancy`：幂等键 `biz_key = channelCode:billDate:AMOUNT_MISMATCH`，记录预期净额、实际净额与差额；差额消除后自动核销为 `RESOLVED`，也支持管理员人工标记处理。
+- 汇总接口 `GET /api/reconciliation/payouts/summary?channelCode=&billDate=`；登记 `POST /api/reconciliation/payouts`；差异分页 `GET /api/reconciliation/payouts/discrepancies`；人工处理 `POST /api/reconciliation/payouts/discrepancies/{id}/resolve`。以上均要求管理员登录。
+- 交易账汇总只统计已结算退款状态（`SUCCESS/REFUND/REVOKED`），手续费只在本口径核对，不回流交易账净额。
+- 当前 Payout 由管理端人工登记（或按渠道结算单号幂等补录），尚未接入渠道 Payout API 自动拉取。
+
 ### 15.15 用户与认证
 
 主要组件位于 `user`（认证编排在 `user.application`，Token/密码/登录守卫在 `user.infrastructure.security`）与 `shared.security`（跨服务共享的 `AuthPrincipal` / `AccessTokenVerifier` 契约）。
@@ -2330,9 +2384,9 @@ flowchart TD
 
 ### 15.16 Controller 导览
 
-当前对外共 23 个 Controller，按归属进程拆分：admin-bff 5 个（`/api/admin/**`），
+当前对外共 24 个 Controller，按归属进程拆分：admin-bff 5 个（`/api/admin/**`），
 user-bff 5 个（用户与购物车路由），payment-service 6 个（`/api/wx-pay*`、`/api/ali-pay`、`/api/payment-*`），
-refund-service 6 个（退款申请、退款查询、管理端退款与订单取消），bill-service 1 个（`/api/reconciliation/**`）。
+refund-service 6 个（退款申请、退款查询、管理端退款与订单取消），bill-service 2 个（`/api/reconciliation/**` 交易账与 `/api/reconciliation/payouts/**` 资金/结算账）。
 Controller 保留原包名 `cc.ivera.<context>.interfaces`，仅物理位置在所属 BFF 或领域服务模块中；
 用户领域实现位于 `mall-user-service`，商品与库存领域实现位于
 `mall-product-service`，订单与物流实现位于 `mall-order-service`，支付领域实现位于 `mall-payment-service`，
@@ -2362,6 +2416,7 @@ Controller 保留原包名 `cc.ivera.<context>.interfaces`，仅物理位置在�
 | `AdminOrderShipmentController` | `/api/admin/order` | 管理端全部订单（`page`/`size` 服务端分页，返回 `total`）、待发货（`page`/`size` 服务端分页，按支付时间升序）、发货、线下收款、强制关单、渠道查单、订单物流信息（`/{orderNo}/shipment`）、支付尝试（`/{orderNo}/payment-orders`）；支付尝试、物流、退款单（`/api/admin/refund/order/{orderNo}`）均在详情内按需加载 |
 | `AdminSalesStatsController` | `/api/admin/order/stats` | 管理端销售统计：收入总览与月销售额/渠道构成（`/overview`）、商品维度成交率/退单率/坏单率/销售额排行（`/products`，服务端分页） |
 | `CouponController` / `AdminCouponController` | `/api/coupons`、`/api/admin/coupons` | 优惠券模板管理、领券中心、CAS 扣配额领券、结算核销与未支付关单自动退回 |
+| `CouponNotificationController` | `/api/coupons/notifications` | 当前用户优惠券消息分页、未读数与按用户归属标记已读 |
 | `SeckillController` / `AdminSeckillController` | `/api/seckill`、`/api/admin/seckill` | 秒杀活动管理；抢购由 Redis Lua 预扣后 MQ 异步建单（`seckill.order.create.queue`），`GET /api/seckill/order-result/{requestId}` 轮询结果；超时关单配额补偿 |
 
 `OrderInternalController` 暴露 `/internal/order/**`，供支付/退款服务读取订单、冻结/释放退款额度、补库存守卫与关单。
@@ -2408,6 +2463,7 @@ Controller 保留原包名 `cc.ivera.<context>.interfaces`，仅物理位置在�
 | Controller | 前缀 |
 |---|---|
 | `ReconciliationController` | `/api/reconciliation` | 上传/重新对账、批次分页、流水分页、差异分页、核验下钻 |
+| `PayoutLedgerController` | `/api/reconciliation/payouts` | Payout 登记/分页、结算账汇总、资金/结算账差异分页与人工处理 |
 
 ### 15.17 前端导览
 
@@ -2420,7 +2476,8 @@ Controller 保留原包名 `cc.ivera.<context>.interfaces`，仅物理位置在�
 | `/` | 商品首页（服务端分页，支持 `?q=` 标题搜索） |
 | `/login` | 登录/注册/找回密码 |
 | `/cart` | 购物车与结算 |
-| `/orders` | 订单、支付、查单、物流、退款入口 |
+| `/orders` | 订单、支付、查单、物流、退款入口；列表与详情弹窗展示券名和抵扣金额 |
+| `/marketing` | 秒杀、领券中心与我的优惠券；站内消息已读后跳转至此 |
 | `/refund-applications` | 退款申请 |
 | `/account` | 用户中心 |
 | `/addresses` | 地址管理 |
@@ -2428,7 +2485,7 @@ Controller 保留原包名 `cc.ivera.<context>.interfaces`，仅物理位置在�
 
 `/orders-v2` 当前只是重定向到 `/orders` 的兼容路由。
 
-订单页的微信扫码弹窗按单号轮询 `/api/checkout/orders/{orderNo}/pay-query` 自动感知支付结果，物流轮询仅在页面可见时执行；支付宝支付在用户点击手势内同步开窗以避免浏览器拦截；退款申请编辑按单号按需加载订单明细；购物车新建收货地址会同时提交省市区名称与行政区划编码。顶部搜索框将关键字以 `?q=` 传给首页并按商品标题过滤；省市区树在模块级缓存 Promise；演示商品图使用本地内联 SVG，不依赖外部生图服务。
+订单页的微信扫码弹窗按单号轮询 `/api/checkout/orders/{orderNo}/pay-query` 自动感知支付结果，物流轮询仅在页面可见时执行；支付宝支付在用户点击手势内同步开窗以避免浏览器拦截；退款申请编辑按单号按需加载订单明细；购物车新建收货地址会同时提交省市区名称与行政区划编码。顶部搜索框将关键字以 `?q=` 传给首页并按商品标题过滤；登录后全站 Header 每 60 秒刷新优惠券未读数，消息弹层展示最近 10 条并在点击未读消息时标记已读；省市区树在模块级缓存 Promise；演示商品图使用本地内联 SVG，不依赖外部生图服务。
 
 #### 15.17.2 admin-ui
 
@@ -2485,6 +2542,9 @@ Controller 保留原包名 `cc.ivera.<context>.interfaces`，仅物理位置在�
 | `payment.order.expire-minutes` | 订单业务超时 / Order Close delay TTL |
 | `payment.order.timeout-scan-ms` | TimeoutOrderCloseScheduler DB 兜底扫描周期，默认 60000ms |
 | `payment.order.timeout-close-enabled` | 超时关单扫描开关，默认 `true`，由 `@ConditionalOnProperty` 控制 |
+| `coupon.expiry-notice.enabled` | 优惠券到期站内提醒开关，默认 `true`（`COUPON_EXPIRY_NOTICE_ENABLED`） |
+| `coupon.expiry-notice.ahead-hours` | 到期前提醒窗口，默认 `24` 小时（`COUPON_EXPIRY_NOTICE_AHEAD_HOURS`） |
+| `coupon.expiry-notice.scan-ms` | 到期提醒扫描周期，默认 `300000ms`（`COUPON_EXPIRY_NOTICE_SCAN_MS`） |
 | `logistics.mock.enabled` | 模拟物流推进开关，默认 `true`，由 `@ConditionalOnProperty` 控制 |
 | `order.auto-receipt.enabled` | 送达超时自动确认收货开关，默认 `true`，由 `@ConditionalOnProperty` 控制 |
 | `order.auto-receipt.timeout-ms` | 送达后自动确认收货等待时限，默认 `604800000`（7 天） |
@@ -2495,6 +2555,11 @@ Controller 保留原包名 `cc.ivera.<context>.interfaces`，仅物理位置在�
 | `payment.refund.status-sync-delay-ms` | Refund Sync MQ 延迟时间，默认 60000ms |
 | `payment.refund.status-sync-scan-ms` | RefundStatusSyncScheduler DB 兜底扫描周期，默认 60000ms |
 | `refund.status-sync-enabled` | 退款状态同步兜底扫描开关，默认 `true`，由 `@ConditionalOnProperty` 控制 |
+| `mall.rate-limit.enabled` | 网关热点营销写接口限流开关，默认 `true`；设为 `false` 时 IP/用户/活动三维均返回 empty key，配合 `deny-empty-key=false` 跳过 Redis |
+| `mall.rate-limit.max-requests-per-second` | 网关 IP 维度 Redis 令牌桶 replenish/burst，默认均为 `10`（`RATE_LIMIT_IP_RPS`） |
+| `mall.rate-limit.max-requests-per-user-per-second` | 网关登录用户维度 Redis 令牌桶 replenish/burst，默认均为 `5`（`RATE_LIMIT_USER_RPS`）；用户 ID 由网关用 `payment.auth.jwt-secret` 本地校验 Access Token 后解析，非法/过期/缺失时只跳过用户维度 |
+| `mall.rate-limit.max-requests-per-activity-per-second` | 网关活动/资源维度 Redis 令牌桶 replenish/burst，默认均为 `500`（`RATE_LIMIT_ACTIVITY_RPS`），键为 `seckill:{id}` 或 `coupons:{id}` |
+| `server.forward-headers-strategy` | 网关固定为 `none`，保留 `X-Forwarded-For` 供 IP KeyResolver 解析；生产应只在可信代理后开放网关，避免客户端伪造该头绕过 IP 限流 |
 | `CORS_ALLOWED_ORIGINS` | 网关 CORS 允许来源，默认 `http://localhost:3000,http://localhost:3002`（`"*"` 不再作为默认值） |
 | `X-Forwarded-For` | 网关 `TrustedForwardedHeaderFilter` 会用直连来源地址覆盖客户端传入值，下游 BFF 取首个元素作为客户端 IP；直接访问 BFF 时回落到 `RemoteAddr` |
 | `prod` profile | 激活后 `ProductionSecretGuard` 校验 DM / RabbitMQ / Redis 口令、JWT 密钥、MinIO 凭据与 Nacos 密码，命中仓库默认值或为空即启动失败 |
@@ -2573,11 +2638,11 @@ Elasticsearch 以单节点、关闭安全认证运行，仅用于本地开发。
 
 ### 15.19 测试基线
 
-后端 **195 条全绿**：
+后端 **216 条全绿**：
 
-- **纯域策略**（零依赖 JUnit）：`mall-common` `CurrencyPolicyTest`（3 条 ISO 4217 币种规范化、非法币种拦截与渠道默认币种解析）、`mall-product-service` `SpuSpecPolicyTest`（6 条 SPU/属性/销售规格规范化、价格区间与上架守卫）、`mall-order-service` `SalesStatsPolicyTest`（4 条成交率/退单率/坏单率/净收入/客单价与连续月份序列口径）、`CouponPolicyTest`（5 条满减/折扣封顶、适用范围校验与仅适用行按比例分摊尾差）、`SeckillPolicyTest`（2 条活动时间窗与每人限购/库存校验）、`mall-payment-service` `StripeSignPolicyTest`（2 条 Stripe Webhook HMAC-SHA256 签名/重放时间窗校验与 Session ID 解析）、`PayPalAmountPolicyTest`（2 条 PayPal 金额分↔小数串换算与 token 提取）、`YunGouOsSignPolicyTest`（3 条 MD5 签名/验签与回调固定字段校验）、`YunGouOsAmountPolicyTest`（3 条 `BigDecimal` 分↔元边界换算）、`mall-refund-service` `RefundPolicyTest`（8 条尾差与防超退不变量）、`mall-bill-service` `BillBalancedRuleTest`（9 条 balanced 规则：6 条件全满足 + 禁止仅凭净额为 0 判平账）
-- **领域基础设施与鉴权拦截**（Mockito mock 协作对象）：`mall-common` `FenceTokenHolderTest`（5 条 ThreadLocal 栈语义）、`AuthInterceptorTest`（4 条白名单默认拒绝、账单与渠道退款查询仅管理员、支付回调免登录）、`InternalAuthSignerTest`（1 条内部 HMAC-SHA256 签名与 ±60s 防重放）、`SecretCipherTest`（2 条 AES-256-GCM 加密/随机 IV/幂等与历史明文兼容）；`mall-gateway` `RateLimitGlobalFilterTest`（1 条秒杀与领券热点限流）；`mall-infra` `RedissonDistributedLockTemplateTest`（6 条锁获取/释放与异常兜底）、`LocalMessageSendJobTest`（3 条域隔离锁键）、`LocalMessageServiceImplTest`（4 条指数退避、超限 FAILED 与 ACK 后 SENT）
-- **应用服务状态机与访问守卫**（Mockito mock 多依赖）：`mall-product-service` `InventoryServiceImplTest`（16 条）、`mall-order-service` `SalesStatsServiceImplTest`（3 条总览聚合、连续月份补零、渠道占比、日期校验与商品排序白名单）、`OrderIdempotencyServiceTest`（12 条：缺键/超长拒绝、首次建单回写、SUCCESS 回放、PROCESSING 拒绝、FAILED CAS 重试、同键异报文拒绝、并发插入回放、已建单不置 FAILED、动作失败置 FAILED、回写失败重试并返回结果）、`mall-payment-service` `PaymentSuccessServiceImplTest`（4 条）、`PaymentChannelServiceImplTest`（3 条凭据脱敏）、`YunGouOsPayServiceImplTest`（4 条 Native 下单、回调验签与金额校验、超时防误关、渠道退款）、`StripePayServiceImplTest`（8 条 Checkout Session 下单、Apple Pay 自动复用 Stripe 密钥、支付/退款 Webhook 验签与非法签名拦截、超时过期关单、渠道退款）、`PayPalPayServiceImplTest`（6 条 Orders v2 下单、查单自动 Capture、支付/退款 Webhook 验签与拦截、Capture 退款）、`ChannelBillPullServiceImplTest`（3 条 Stripe/Apple Pay/Google Pay 钱包过滤拉单与 PayPal 支付/退款/手续费分离拉单）、`StripeChannelGatewayImplTest`（2 条从 `payment_method_details.card.wallet.type` 提取钱包类型：支付 Intent 与 expand 后的退款 payment_intent）、`OrderAccessGuardTest`（5 条支付侧订单归属校验）、`mall-user-service` `AuthServiceImplRefreshTest`（7 条，含修改密码后全设备下线）、`mall-bill-service` `BillReconcileServiceImplTest`（5 条：1:N 支付逐笔匹配、双向单边账、金额/状态差异、上海日切与 OPEN 差异防误判平账）、`MultiChannelAutoReconcileServiceTest`（1 条多渠道批量拉账单渠道失败隔离与不平账告警触发）
+- **纯域策略**（零依赖 JUnit）：`mall-common` `CurrencyPolicyTest`（3 条 ISO 4217 币种规范化、非法币种拦截与渠道默认币种解析）、`mall-product-service` `SpuSpecPolicyTest`（6 条 SPU/属性/销售规格规范化、价格区间与上架守卫）、`mall-order-service` `SalesStatsPolicyTest`（4 条成交率/退单率/坏单率/净收入/客单价与连续月份序列口径）、`CouponPolicyTest`（7 条满减/折扣封顶、ALL/PRODUCT/CATEGORY 适用范围校验与仅适用行按比例分摊尾差）、`SeckillPolicyTest`（2 条活动时间窗与每人限购/库存校验）、`mall-payment-service` `StripeSignPolicyTest`（2 条 Stripe Webhook HMAC-SHA256 签名/重放时间窗校验与 Session ID 解析）、`PayPalAmountPolicyTest`（2 条 PayPal 金额分↔小数串换算与 token 提取）、`YunGouOsSignPolicyTest`（3 条 MD5 签名/验签与回调固定字段校验）、`YunGouOsAmountPolicyTest`（3 条 `BigDecimal` 分↔元边界换算）、`mall-refund-service` `RefundPolicyTest`（8 条尾差与防超退不变量）、`mall-bill-service` `BillBalancedRuleTest`（9 条 balanced 规则：6 条件全满足 + 禁止仅凭净额为 0 判平账）
+- **领域基础设施与鉴权拦截**（Mockito mock 协作对象）：`mall-common` `FenceTokenHolderTest`（5 条 ThreadLocal 栈语义）、`AuthInterceptorTest`（4 条白名单默认拒绝、账单与渠道退款查询仅管理员、支付回调免登录）、`InternalAuthSignerTest`（1 条内部 HMAC-SHA256 签名与 ±60s 防重放）、`SecretCipherTest`（4 条 AES-256-GCM 加密/随机 IV/幂等、历史明文兼容与多密钥版本解密）；`mall-gateway` `GatewayRateLimitConfigurationTest`（5 条：IP/用户/活动三维解析、非法与过期 JWT 跳过用户维度、活动路径识别、三个 RedisRateLimiter 默认配置隔离、总开关关闭后三维 empty key）；`mall-infra` `RedissonDistributedLockTemplateTest`（6 条锁获取/释放与异常兜底）、`LocalMessageSendJobTest`（3 条域隔离锁键）、`LocalMessageServiceImplTest`（4 条指数退避、超限 FAILED 与 ACK 后 SENT）
+- **应用服务状态机与访问守卫**（Mockito mock 多依赖）：`mall-product-service` `InventoryServiceImplTest`（16 条）、`mall-order-service` `SalesStatsServiceImplTest`（3 条总览聚合、连续月份补零、渠道占比、日期校验与商品排序白名单）、`CheckoutServiceImplTest`（2 条订单详情券名装配与列表批量装配无 N+1）、`CouponNotificationServiceImplTest`（4 条提醒生成、单条失败隔离、越权已读拒绝与分页/已读映射）、`OrderIdempotencyServiceTest`（12 条：缺键/超长拒绝、首次建单回写、SUCCESS 回放、PROCESSING 拒绝、FAILED CAS 重试、同键异报文拒绝、并发插入回放、已建单不置 FAILED、动作失败置 FAILED、回写失败重试并返回结果）、`mall-payment-service` `PaymentSuccessServiceImplTest`（4 条）、`PaymentChannelServiceImplTest`（4 条凭据脱敏与主密钥轮换）、`YunGouOsPayServiceImplTest`（4 条 Native 下单、回调验签与金额校验、超时防误关、渠道退款）、`StripePayServiceImplTest`（8 条 Checkout Session 下单、Apple Pay 自动复用 Stripe 密钥、支付/退款 Webhook 验签与非法签名拦截、超时过期关单、渠道退款）、`PayPalPayServiceImplTest`（6 条 Orders v2 下单、查单自动 Capture、支付/退款 Webhook 验签与拦截、Capture 退款）、`ChannelBillPullServiceImplTest`（3 条 Stripe/Apple Pay/Google Pay 钱包过滤拉单与 PayPal 支付/退款/手续费分离拉单）、`StripeChannelGatewayImplTest`（2 条从 `payment_method_details.card.wallet.type` 提取钱包类型：支付 Intent 与 expand 后的退款 payment_intent）、`OrderAccessGuardTest`（5 条支付侧订单归属校验）、`mall-user-service` `AuthServiceImplRefreshTest`（7 条，含修改密码后全设备下线）、`mall-bill-service` `BillReconcileServiceImplTest`（7 条：1:N 支付逐笔匹配、双向单边账、金额/状态差异、上海日切与 OPEN 差异防误判平账、拉单/对账混币种拒绝）、`PayoutLedgerServiceImplTest`（6 条：结算账平衡不开差异、差额开 OPEN 差异、差额消除自动核销、渠道结算单号幂等、币种不一致拒绝、汇总含手续费预期净额）、`MultiChannelAutoReconcileServiceTest`（1 条多渠道批量拉账单渠道失败隔离与不平账告警触发）
 - **定时任务、Saga 定义/历史清理、CQRS 刷新、SQL 冒烟与 MQ 消费者**：`mall-order-service` `AutoReceiptSchedulerTest`（2 条单批失败隔离）、`CheckoutSagaDefinitionTest`（1 条预占前移顺序）、`SagaHistoryCleanupServiceImplTest`（4 条：空候选短路、先删状态明细再删实例、终态 CAS 数量不一致抛异常回滚、非空批次循环直到查空）、`SalesDailyStatRefreshServiceTest`（2 条 CQRS 销售日宽表锁内刷新与非法日期拦截）、`OrderMapperXmlSmokeTest`（1 条全量 MyBatis Mapper XML 解析与 DM8 方言合规校验）、`PaymentSucceededConsumerTest`（1 条已关单晚到支付及业务→去重→ACK 顺序）；`mall-cart-service` `CartServiceImplTest`（3 条批量快照、规格透传与父 SPU 下架不可售拦截）
 - **架构守护**：7 个领域服务各有 `*DomainArchitectureTest`（各 2 条 ArchUnit 规则，domain 隔离 + application 不反向依赖）
 
@@ -2642,10 +2707,15 @@ $env:MALL_IT_DB_URL = "jdbc:dm://127.0.0.1:5236?schema=MALL_IT"
 $env:MALL_IT_DB_USER = "SYSDBA"
 $env:MALL_IT_DB_PASSWORD = "<SYSDBA 密码>"
 cd backend
-mvn verify -Pdb-it -pl mall-product-service -am
+mvn verify -Pdb-it -pl mall-product-service,mall-order-service -am
 ```
 
-当前骨架覆盖库存预占 CAS（可用转锁定、库存不足不扣减）、事务回滚与 `t_inventory_transaction.biz_no` 唯一键；测试数据在每个用例结束后清理。
+真实 DM8 用例共 20 条，测试数据在每个用例结束后清理：
+
+- `mall-product-service`：`ProductStockMapperIT` 覆盖库存预占 CAS（可用转锁定、库存不足不扣减）、事务回滚与 `t_inventory_transaction.biz_no` 唯一键。
+- `mall-order-service`：`CouponMapperIT` 覆盖领券配额 CAS 不超发、核销仅 UNUSED→USED、归还与到期候选排除已提醒；`CouponNotificationMapperIT` 覆盖 MERGE 一券一条、未读计数、按用户隔离已读与分页；`SeckillMapperIT` 覆盖配额 CAS 不超卖、取消回补、追加配额与限购查询；`SalesStatsMapperIT` 覆盖总览、月度、渠道/币种分组与 SKU 维度聚合。
+
+`-pl` 指向的服务若以 `java -jar` 运行，`verify` 的 repackage 会因 Windows JAR 文件锁失败；先执行 `backend/scripts/stop-services.ps1`，测试完成后用 `backend/scripts/start-services.ps1` 恢复。
 
 ### 15.20 修改核心链路前必须掌握的规则
 

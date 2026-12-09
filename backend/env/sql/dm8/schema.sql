@@ -41,56 +41,83 @@
 -- ===============================================================
 
 -- ----------------------------
--- Drop tables in dependency-safe order.
+-- 限界上下文 Schema 切换标记（供执行器翻译，不属于 SQL 本身）
+--   -- @@schema <NAME> 由 init-dm8-sql.sh 翻译为 SET SCHEMA <NAME>；init-it-db.ps1 过滤该行并固定 SET SCHEMA MALL_IT。
+--   -- @@seed start/end 标记初始化种子数据区间，迁移脚本跳过该区间，避免重放种子覆盖运行期数据。
+-- Drop tables in dependency-safe order（每条 DROP 归属该表所属 schema）。
 -- 直接 DDL（非 PL/SQL），每条 ; 结尾；使用 IF EXISTS，首次执行及重复执行均不会因表不存在报错。
 -- ----------------------------
-DROP TABLE IF EXISTS t_seckill_order CASCADE;
-DROP TABLE IF EXISTS t_seckill_activity CASCADE;
-DROP TABLE IF EXISTS t_user_coupon CASCADE;
-DROP TABLE IF EXISTS t_coupon_template CASCADE;
-DROP TABLE IF EXISTS t_local_message CASCADE;
-DROP TABLE IF EXISTS t_consumer_dedupe CASCADE;
-DROP TABLE IF EXISTS t_order_request CASCADE;
+
+-- @@schema SYSDBA
+-- 遗留对象清理守卫（仅 DROP，不再重建）+ Seata TC 存储（store.mode=db，随 seata-server 连接 SYSDBA）。
 DROP TABLE IF EXISTS t_saga_instance CASCADE;
-DROP TABLE IF EXISTS seata_state_inst CASCADE;
-DROP TABLE IF EXISTS seata_state_machine_inst CASCADE;
-DROP TABLE IF EXISTS seata_state_machine_def CASCADE;
-DROP TABLE IF EXISTS distributed_lock CASCADE;
-DROP TABLE IF EXISTS lock_table CASCADE;
-DROP TABLE IF EXISTS branch_table CASCADE;
-DROP TABLE IF EXISTS global_table CASCADE;
-DROP TABLE IF EXISTS t_order_shipment CASCADE;
-DROP TABLE IF EXISTS t_inventory_transaction CASCADE;
-DROP TABLE IF EXISTS t_stock_import CASCADE;
-DROP TABLE IF EXISTS t_inventory_reservation CASCADE;
-DROP TABLE IF EXISTS t_payment_order CASCADE;
-DROP TABLE IF EXISTS t_payment_deal CASCADE;
-DROP TABLE IF EXISTS t_refund_item CASCADE;
-DROP TABLE IF EXISTS t_refund_order CASCADE;
 DROP TABLE IF EXISTS t_schema_migration CASCADE;
 DROP TABLE IF EXISTS t_refund_apply_item CASCADE;
 DROP TABLE IF EXISTS t_refund_apply CASCADE;
-DROP TABLE IF EXISTS t_order_item CASCADE;
-DROP TABLE IF EXISTS t_password_reset_request CASCADE;
-DROP TABLE IF EXISTS t_user CASCADE;
-DROP TABLE IF EXISTS t_refund_info CASCADE;
-DROP TABLE IF EXISTS t_payment_info CASCADE;
-DROP TABLE IF EXISTS t_order_info CASCADE;
+DROP TABLE IF EXISTS t_reconciliation_discrepancy CASCADE;
+DROP TABLE IF EXISTS t_reconciliation_detail CASCADE;
+DROP TABLE IF EXISTS t_reconciliation_batch CASCADE;
+DROP TABLE IF EXISTS t_stock_operation_log CASCADE;
+DROP TABLE IF EXISTS global_table CASCADE;
+DROP TABLE IF EXISTS branch_table CASCADE;
+DROP TABLE IF EXISTS lock_table CASCADE;
+DROP TABLE IF EXISTS distributed_lock CASCADE;
+
+-- @@schema MALL_PAYMENT
+DROP TABLE IF EXISTS t_payment_channel CASCADE;
 DROP TABLE IF EXISTS t_payment_app CASCADE;
+DROP TABLE IF EXISTS t_payment_info CASCADE;
+DROP TABLE IF EXISTS t_payment_order CASCADE;
+DROP TABLE IF EXISTS t_payment_deal CASCADE;
+
+-- @@schema MALL_ORDER
+DROP TABLE IF EXISTS t_order_info CASCADE;
+DROP TABLE IF EXISTS t_order_item CASCADE;
+DROP TABLE IF EXISTS t_order_shipment CASCADE;
+DROP TABLE IF EXISTS t_order_request CASCADE;
+DROP TABLE IF EXISTS t_coupon_template CASCADE;
+DROP TABLE IF EXISTS t_user_coupon CASCADE;
+DROP TABLE IF EXISTS t_coupon_notification CASCADE;
+DROP TABLE IF EXISTS t_seckill_activity CASCADE;
+DROP TABLE IF EXISTS t_seckill_order CASCADE;
+DROP TABLE IF EXISTS t_sales_daily_stat CASCADE;
+DROP TABLE IF EXISTS t_product_sales_daily_stat CASCADE;
+DROP TABLE IF EXISTS seata_state_machine_def CASCADE;
+DROP TABLE IF EXISTS seata_state_machine_inst CASCADE;
+DROP TABLE IF EXISTS seata_state_inst CASCADE;
+
+-- @@schema MALL_PRODUCT
 DROP TABLE IF EXISTS t_product CASCADE;
 DROP TABLE IF EXISTS t_product_spec_value CASCADE;
 DROP TABLE IF EXISTS t_product_spec_group CASCADE;
 DROP TABLE IF EXISTS t_product_spu_attr CASCADE;
 DROP TABLE IF EXISTS t_product_spu CASCADE;
-DROP TABLE IF EXISTS t_payment_channel CASCADE;
-DROP TABLE IF EXISTS t_reconciliation_discrepancy CASCADE;
-DROP TABLE IF EXISTS t_reconciliation_detail CASCADE;
-DROP TABLE IF EXISTS t_reconciliation_batch CASCADE;
-DROP TABLE IF EXISTS t_stock_operation_log CASCADE;
-DROP TABLE IF EXISTS t_bill_reconcile_discrepancy CASCADE;
-DROP TABLE IF EXISTS t_bill_record CASCADE;
-DROP TABLE IF EXISTS t_bill_import CASCADE;
+DROP TABLE IF EXISTS t_inventory_reservation CASCADE;
+DROP TABLE IF EXISTS t_inventory_transaction CASCADE;
+DROP TABLE IF EXISTS t_stock_import CASCADE;
 
+-- @@schema MALL_REFUND
+DROP TABLE IF EXISTS t_refund_info CASCADE;
+DROP TABLE IF EXISTS t_refund_order CASCADE;
+DROP TABLE IF EXISTS t_refund_item CASCADE;
+
+-- @@schema MALL_USER
+DROP TABLE IF EXISTS t_user CASCADE;
+DROP TABLE IF EXISTS t_password_reset_request CASCADE;
+DROP TABLE IF EXISTS t_region CASCADE;
+DROP TABLE IF EXISTS t_shipping_address CASCADE;
+
+-- @@schema MALL_CART
+DROP TABLE IF EXISTS t_cart_item CASCADE;
+
+-- @@schema MALL_BILL
+DROP TABLE IF EXISTS t_bill_import CASCADE;
+DROP TABLE IF EXISTS t_bill_record CASCADE;
+DROP TABLE IF EXISTS t_bill_reconcile_discrepancy CASCADE;
+DROP TABLE IF EXISTS t_payout CASCADE;
+DROP TABLE IF EXISTS t_payout_reconcile_discrepancy CASCADE;
+
+-- @@schema MALL_PAYMENT
 -- ----------------------------
 -- t_payment_channel 支付渠道配置表
 -- ----------------------------
@@ -121,6 +148,7 @@ CREATE TABLE t_payment_channel
     paypal_client_id       VARCHAR(256),
     paypal_client_secret   VARCHAR(256),
     paypal_webhook_id      VARCHAR(128),
+    key_version            INT         DEFAULT 0         NOT NULL,
     sort_order             INT         DEFAULT 0         NOT NULL,
     create_time          TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
     update_time          TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
@@ -180,6 +208,8 @@ COMMENT
 ON COLUMN t_payment_channel.paypal_client_secret IS 'PayPal REST API Client Secret（管理端掩码展示）';
 COMMENT
 ON COLUMN t_payment_channel.paypal_webhook_id IS 'PayPal Webhook ID（用于官方验签接口校验回调）';
+COMMENT
+ON COLUMN t_payment_channel.key_version IS '凭据加密主密钥版本：0-未加密，1/2-对应主密钥代次';
 COMMENT
 ON COLUMN t_payment_channel.sort_order IS '排序号';
 COMMENT
@@ -253,6 +283,7 @@ BEGIN
 END;
 /
 
+-- @@schema MALL_ORDER
 -- ----------------------------
 -- t_order_info 订单表（V2 四维状态模型）
 -- order_status: WAIT_PAY/ACTIVE/CLOSED/COMPLETED
@@ -370,6 +401,7 @@ BEGIN
 END;
 /
 
+-- @@schema MALL_PAYMENT
 -- ----------------------------
 -- t_payment_info 支付流水表
 -- ----------------------------
@@ -422,6 +454,7 @@ BEGIN
 END;
 /
 
+-- @@schema MALL_PRODUCT
 -- ----------------------------
 -- t_product_spu 标准商品单元表（SPU）
 -- ----------------------------
@@ -597,6 +630,7 @@ BEGIN
 END;
 /
 
+-- @@schema MALL_REFUND
 -- ----------------------------
 -- t_refund_info 退款表
 -- ----------------------------
@@ -670,6 +704,7 @@ END;
 /
 
 
+-- @@schema MALL_USER
 -- ----------------------------
 -- t_user 用户中心
 -- ----------------------------
@@ -689,8 +724,10 @@ CREATE TABLE t_user
 
 -- 开发管理员：admin / Admin@123456
 -- 首次登录后必须立即修改；生产环境建议改为部署时注入/初始化管理员。
+-- @@seed start
 INSERT INTO t_user (username, password_hash, password_salt, role, user_status)
 VALUES ('admin', 'hb4s1XCWe4Af52ONkXsjI/oRptIrQ0lQqbpabsUHxik=', 'dev-admin-salt-2026', 'ROLE_ADMIN', 'ENABLED');
+-- @@seed end
 
 -- ----------------------------
 -- t_password_reset_request 找回密码申请（V3）
@@ -739,6 +776,7 @@ BEGIN
 END;
 /
 
+-- @@schema MALL_ORDER
 -- ----------------------------
 -- t_order_item 订单商品快照明细（V2：成交快照 + 退款防线字段）
 -- ----------------------------
@@ -808,6 +846,7 @@ ON COLUMN t_order_item.refunded_amount IS '已退款金额(分)';
 COMMENT
 ON COLUMN t_order_item.restocked_qty IS '已补回库存数量';
 
+-- @@schema MALL_REFUND
 -- ----------------------------
 -- t_refund_order / t_refund_item 退款单与退款明细（V2 资金退款主线）
 -- status: APPLYING/APPROVED/REJECTED/CANCELLED/REFUNDING/SUCCESS/FAILED
@@ -925,6 +964,7 @@ ON COLUMN t_refund_item.legacy_stock_returned IS 'V1 旧已回补库存数，仅
 COMMENT
 ON COLUMN t_refund_item.status IS '明细状态（随退款单主状态流转）';
 
+-- @@schema MALL_PAYMENT
 -- ----------------------------
 -- t_payment_order 支付单（V2：本地订单 1:N 渠道支付尝试）
 -- 一个业务订单允许多次支付尝试，但只允许一笔有效成交支付（SUCCESS）；
@@ -1024,6 +1064,7 @@ ON COLUMN t_payment_deal.paid_amount IS '成交金额（分）';
 COMMENT
 ON COLUMN t_payment_deal.paid_time IS '渠道支付成功时间';
 
+-- @@schema MALL_PRODUCT
 -- ----------------------------
 -- t_inventory_reservation 库存预占（V2：未支付阶段防超卖）
 -- 状态机：LOCKED → COMMITTED（支付成功）/ RELEASED（关单/取消）
@@ -1170,6 +1211,7 @@ ON COLUMN t_stock_import.file_path IS '文件地址：LOCAL 为文件绝对路�
 COMMENT
 ON COLUMN t_stock_import.confirm_time IS '确认入库时间';
 
+-- @@schema MALL_ORDER
 -- ----------------------------
 -- t_order_shipment 物流单（V2：模拟物流商对接）
 -- 状态机：SHIPPED → IN_TRANSIT → DELIVERED → RECEIVED（/CANCELLED）
@@ -1281,6 +1323,26 @@ CREATE INDEX idx_user_coupon_user_tpl ON t_user_coupon (user_id, template_id);
 CREATE INDEX idx_user_coupon_order_no ON t_user_coupon (order_no);
 
 -- ----------------------------
+-- t_coupon_notification 优惠券到期站内提醒（一券一条，user_coupon_id 幂等）
+-- ----------------------------
+CREATE TABLE t_coupon_notification
+(
+    id             BIGINT IDENTITY(1, 1) NOT NULL,
+    user_coupon_id BIGINT               NOT NULL,
+    user_id        BIGINT               NOT NULL,
+    title          VARCHAR(128)         NOT NULL,
+    content        VARCHAR(512)         NOT NULL,
+    read_flag      CHAR(1) DEFAULT '0'  NOT NULL,
+    create_time    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    update_time    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    read_time      TIMESTAMP,
+    CONSTRAINT pk_coupon_notification PRIMARY KEY (id),
+    CONSTRAINT uk_coupon_notification_user_coupon UNIQUE (user_coupon_id)
+);
+CREATE INDEX idx_coupon_notification_user_unread
+    ON t_coupon_notification (user_id, read_flag, create_time);
+
+-- ----------------------------
 -- t_seckill_activity 秒杀活动表
 -- ----------------------------
 CREATE TABLE t_seckill_activity
@@ -1325,6 +1387,7 @@ CREATE TABLE t_seckill_order
 CREATE INDEX idx_seckill_order_act_user ON t_seckill_order (activity_id, user_id, status);
 
 -- 演示优惠券模板（满减 + 折扣）
+-- @@seed start
 INSERT INTO t_coupon_template (code, name, coupon_type, min_order_amount, discount_amount, discount_rate,
                                max_discount_amount, total_quota, claimed_count, per_user_limit, start_time, end_time, status)
 VALUES ('WELCOME10', '新人满50减10元券', 'FULL_REDUCTION', 5000, 1000, 100, NULL, 500, 0, 1,
@@ -1333,7 +1396,9 @@ INSERT INTO t_coupon_template (code, name, coupon_type, min_order_amount, discou
                                max_discount_amount, total_quota, claimed_count, per_user_limit, start_time, end_time, status)
 VALUES ('FLASH85', '全场8.5折券（最高减50元）', 'DISCOUNT', 1000, 0, 85, 5000, 200, 0, 1,
         TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2027-12-31 23:59:59', 'ENABLED');
+-- @@seed end
 
+-- @@schema MALL_BILL
 -- ----------------------------
 -- t_bill_import 账单导入批次表（上传式对账）
 -- 幂等：同渠道同账单日同账单种类唯一、同文件内容(hash)唯一，重复上传不产生新批次。
@@ -1442,6 +1507,7 @@ CREATE TABLE t_bill_record
     trade_status        VARCHAR(32),
     total_amount        INT,
     refund_amount       INT,
+    fee_amount          INT         DEFAULT 0            NOT NULL,
     currency            VARCHAR(8)      DEFAULT 'CNY'    NOT NULL,
     exchange_rate       DECIMAL(12, 6)  DEFAULT 1.000000 NOT NULL,
     trade_time          TIMESTAMP,
@@ -1478,6 +1544,8 @@ COMMENT
 ON COLUMN t_bill_record.total_amount IS '支付金额(分)，支付行取订单金额';
 COMMENT
 ON COLUMN t_bill_record.refund_amount IS '退款金额(分)，退款行取退款金额绝对值';
+COMMENT
+ON COLUMN t_bill_record.fee_amount IS '渠道手续费(分)，仅资金/结算账核对使用，不计入交易账净额';
 COMMENT
 ON COLUMN t_bill_record.currency IS '账单币种，默认CNY，与订单/支付/退款表币种口径一致';
 COMMENT
@@ -1601,15 +1669,167 @@ END;
 /
 
 -- ----------------------------
+-- t_payout 渠道资金结算账单
+-- 与交易账(t_bill_record/t_payment_order/t_refund_order)严格分离：
+-- 记录渠道实际结算净额与手续费，仅用于资金/结算账核对。
+-- ----------------------------
+CREATE TABLE t_payout
+(
+    id                BIGINT IDENTITY(1, 1) NOT NULL,
+    payout_no         VARCHAR(64)                  NOT NULL,
+    channel_code      VARCHAR(32)                  NOT NULL,
+    channel_payout_no VARCHAR(128),
+    bill_date         VARCHAR(10)                  NOT NULL,
+    currency          VARCHAR(8)   DEFAULT 'CNY'   NOT NULL,
+    gross_amount      BIGINT       DEFAULT 0       NOT NULL,
+    fee_amount        BIGINT       DEFAULT 0       NOT NULL,
+    net_amount        BIGINT       DEFAULT 0       NOT NULL,
+    status            VARCHAR(20)  DEFAULT 'SUCCESS' NOT NULL,
+    payout_time       TIMESTAMP,
+    remark            VARCHAR(512),
+    create_time       TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,
+    update_time       TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_payout PRIMARY KEY (id),
+    CONSTRAINT uk_payout_no UNIQUE (payout_no),
+    CONSTRAINT uk_payout_channel_no UNIQUE (channel_code, channel_payout_no)
+);
+
+COMMENT
+ON TABLE t_payout IS '渠道资金结算账单：Payout 实际结算净额与手续费，资金/结算账核对专用，与交易账严格分离';
+COMMENT
+ON COLUMN t_payout.id IS '结算单ID';
+COMMENT
+ON COLUMN t_payout.payout_no IS '平台结算单号';
+COMMENT
+ON COLUMN t_payout.channel_code IS '渠道编码：STRIPE/APPLE_PAY/GOOGLE_PAY/PAYPAL/ALIPAY/WXPAY';
+COMMENT
+ON COLUMN t_payout.channel_payout_no IS '渠道结算单号（Stripe payout id 等），用于幂等';
+COMMENT
+ON COLUMN t_payout.bill_date IS '结算归账日，格式yyyy-MM-dd';
+COMMENT
+ON COLUMN t_payout.currency IS '结算币种（ISO 4217）';
+COMMENT
+ON COLUMN t_payout.gross_amount IS '结算交易总额(分)';
+COMMENT
+ON COLUMN t_payout.fee_amount IS '渠道手续费(分)';
+COMMENT
+ON COLUMN t_payout.net_amount IS '实际结算净额(分)=交易总额-手续费';
+COMMENT
+ON COLUMN t_payout.status IS '结算状态：PENDING/SUCCESS/FAILED';
+COMMENT
+ON COLUMN t_payout.payout_time IS '渠道结算时间';
+COMMENT
+ON COLUMN t_payout.remark IS '备注';
+COMMENT
+ON COLUMN t_payout.create_time IS '创建时间';
+COMMENT
+ON COLUMN t_payout.update_time IS '更新时间';
+
+CREATE INDEX idx_payout_channel_date ON t_payout (channel_code, bill_date);
+CREATE INDEX idx_payout_status ON t_payout (status);
+
+CREATE
+OR REPLACE TRIGGER trg_payout_uptime
+BEFORE
+UPDATE ON t_payout
+    FOR EACH ROW
+BEGIN
+  :NEW
+.update_time := CURRENT_TIMESTAMP;
+END;
+/
+
+-- ----------------------------
+-- t_payout_reconcile_discrepancy 资金/结算账差异单
+-- 幂等：同渠道同结算日同差异类型同结算单号唯一（biz_key）。
+-- ----------------------------
+CREATE TABLE t_payout_reconcile_discrepancy
+(
+    id                BIGINT IDENTITY(1, 1) NOT NULL,
+    biz_key           VARCHAR(200)                 NOT NULL,
+    channel_code      VARCHAR(32)                  NOT NULL,
+    bill_date         VARCHAR(10)                  NOT NULL,
+    currency          VARCHAR(8),
+    discrepancy_type  VARCHAR(40)                  NOT NULL,
+    payout_id         BIGINT,
+    payout_no         VARCHAR(64),
+    expected_net      BIGINT,
+    actual_net        BIGINT,
+    difference        BIGINT,
+    status            VARCHAR(20)  DEFAULT 'OPEN'  NOT NULL,
+    resolve_remark    VARCHAR(512),
+    resolved_time     TIMESTAMP,
+    resolved_by       VARCHAR(64),
+    create_time       TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,
+    update_time       TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_payout_reconcile_discrepancy PRIMARY KEY (id),
+    CONSTRAINT uk_payout_discrepancy_biz UNIQUE (biz_key)
+);
+
+COMMENT
+ON TABLE t_payout_reconcile_discrepancy IS '资金/结算账差异单：结算净额与交易账预期净额（含手续费）不一致时产生，幂等键为biz_key';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.id IS '差异单ID';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.biz_key IS '幂等键：渠道:账单日:差异类型:结算单号';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.channel_code IS '渠道编码';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.bill_date IS '归账日，格式yyyy-MM-dd';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.currency IS '币种';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.discrepancy_type IS '差异类型：AMOUNT_MISMATCH-结算净额不一致';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.payout_id IS '结算单ID';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.payout_no IS '结算单号';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.expected_net IS '交易账预期净额(分)=支付-退款-手续费';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.actual_net IS '结算账实际净额(分)';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.difference IS '差额(分)=实际-预期';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.status IS '处理状态：OPEN-待处理，RESOLVED-已处理';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.resolve_remark IS '处理备注';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.resolved_time IS '处理时间';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.resolved_by IS '处理人';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.create_time IS '创建时间';
+COMMENT
+ON COLUMN t_payout_reconcile_discrepancy.update_time IS '更新时间';
+
+CREATE INDEX idx_payout_discrepancy_channel_date ON t_payout_reconcile_discrepancy (channel_code, bill_date);
+CREATE INDEX idx_payout_discrepancy_status ON t_payout_reconcile_discrepancy (status);
+
+CREATE
+OR REPLACE TRIGGER trg_payout_discrepancy_uptime
+BEFORE
+UPDATE ON t_payout_reconcile_discrepancy
+    FOR EACH ROW
+BEGIN
+  :NEW
+.update_time := CURRENT_TIMESTAMP;
+END;
+/
+
+-- ----------------------------
 -- Initial data：来源于现有 wxpay.properties / alipay-sandbox.properties，不使用 mock 数据
 -- DELETE 清理守卫确保幂等：即使 DROP 未生效也不会违反唯一性约束。
 -- ----------------------------
+-- @@seed start
+-- @@schema MALL_PAYMENT
 DELETE
 FROM t_payment_app
 WHERE app_code IN ('WXPAY_DEFAULT', 'ALIPAY_SANDBOX_DEFAULT');
 DELETE
 FROM t_payment_channel
 WHERE channel_code IN ('WXPAY', 'ALIPAY');
+-- @@schema MALL_PRODUCT
 DELETE
 FROM t_product
 WHERE title IN ('Java课程', '大数据课程', '前端课程', 'UI课程', '云原生微服务架构实战');
@@ -1626,6 +1846,7 @@ DELETE
 FROM t_product_spu
 WHERE title IN ('Java课程', '大数据课程', '前端课程', 'UI课程', '云原生微服务架构实战');
 
+-- @@schema MALL_PAYMENT
 INSERT INTO t_payment_channel (channel_name, channel_code, channel_status, deprecated, channel_desc, config_params, appid, mch_id,
                                mch_serial_no, private_key, api_v3_key, partner_key, sort_order, create_time,
                                update_time)
@@ -1729,6 +1950,7 @@ VALUES ('YunGouOS 支付宝扫码默认应用', 'YUNGOUOS_ALI_NATIVE', 'ENABLED'
         (SELECT id FROM t_payment_channel WHERE channel_code = 'YUNGOUOS_ALIPAY'), 'YunGouOS 支付宝扫码支付默认应用',
         12, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 
+-- @@schema MALL_PRODUCT
 -- 4 门既有单规格商品：SPU + 默认 SKU + 基础属性
 INSERT INTO t_product_spu (spu_code, title, subtitle, category_name, brand_name, spec_mode, spu_status, min_price, max_price, create_time, update_time)
 VALUES ('SPU-JAVA-01', 'Java课程', 'Java 21 后端全栈核心实战', '后端开发', '极客学堂', 'SINGLE', 'ENABLED', 1, 1, TIMESTAMP '2023-02-04 23:34:20', TIMESTAMP '2023-02-04 23:34:20');
@@ -1843,62 +2065,12 @@ VALUES (
 UPDATE t_product_spu
 SET default_sku_id = (SELECT MIN(id) FROM t_product WHERE sku_code = 'ARCH-STD-1Y')
 WHERE spu_code = 'SPU-ARCH-01';
+-- @@seed end
 
--- =====================================================================
--- 本地消息表（事务性发件箱）：业务事务内落库 PENDING，事务提交后投递 MQ；
--- 发送者确认到达置 SENT；消费者监听器成功返回后回写 CONSUMED；重试超限置 FAILED 待人工补偿
--- =====================================================================
-CREATE TABLE t_local_message
-(
-    id              BIGINT IDENTITY(1, 1) NOT NULL,
-    biz_type        VARCHAR(32)                   NOT NULL,
-    biz_no          VARCHAR(64)                   NOT NULL,
-    message_content CLOB                          NOT NULL,
-    status          VARCHAR(16) DEFAULT 'PENDING' NOT NULL,
-    retry_count     INT         DEFAULT 0         NOT NULL,
-    next_retry_time TIMESTAMP                     NOT NULL,
-    create_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
-    update_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT pk_local_message PRIMARY KEY (id)
-);
-CREATE INDEX idx_local_message_scan ON t_local_message (status, next_retry_time);
-CREATE INDEX idx_local_message_biz ON t_local_message (biz_type, biz_no);
-COMMENT
-ON TABLE t_local_message IS '本地消息表（事务性发件箱）：延迟关单/退款同步消息可靠投递与消费回写';
-COMMENT
-ON COLUMN t_local_message.biz_type IS '业务类型：ORDER_CLOSE-延迟关单，REFUND_SYNC-退款状态同步，PAYMENT_SUCCEEDED-支付成交，DUPLICATE_PAYMENT_DETECTED-重复支付，PAYMENT_LATE_ARRIVED-晚到支付';
-COMMENT
-ON COLUMN t_local_message.biz_no IS '业务单号：orderNo/refundNo';
-COMMENT
-ON COLUMN t_local_message.message_content IS '消息内容JSON（与MQ消息体一致）';
-COMMENT
-ON COLUMN t_local_message.status IS '状态：PENDING-待投递，SENT-已投递(发送者确认)，CONSUMED-已消费(消费成功回写)，FAILED-投递失败待人工补偿';
-COMMENT
-ON COLUMN t_local_message.retry_count IS '投递重试次数';
-COMMENT
-ON COLUMN t_local_message.next_retry_time IS '下次重试时间';
+-- 说明：t_local_message / t_consumer_dedupe 已改为每个限界上下文 schema 各建一份，
+--       统一放在文件末尾的“域内共享基础设施”区块，避免跨 schema 访问 Outbox/去重表。
 
--- ----------------------------
--- t_consumer_dedupe 跨上下文消费去重（P4a）
--- consumer + event_id 唯一；消费方不再回写生产方的 t_local_message。
--- ----------------------------
-CREATE TABLE t_consumer_dedupe
-(
-    id          BIGINT IDENTITY(1, 1) NOT NULL,
-    consumer    VARCHAR(64)  NOT NULL,
-    event_id    VARCHAR(128) NOT NULL,
-    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT pk_consumer_dedupe PRIMARY KEY (id),
-    CONSTRAINT uk_consumer_dedupe UNIQUE (consumer, event_id)
-);
-COMMENT
-ON TABLE t_consumer_dedupe IS '跨上下文消费去重：consumer + eventId 唯一，重复投递直接 ACK';
-COMMENT
-ON COLUMN t_consumer_dedupe.consumer IS '消费者标识（如 order.payment-succeeded）';
-COMMENT
-ON COLUMN t_consumer_dedupe.event_id IS '事件唯一标识（paymentNo）';
-
+-- @@schema MALL_ORDER
 -- ----------------------------
 -- t_order_request 下单请求幂等与结果回放（P6）
 -- 唯一键 (idem_key, user_id, api) 兜底并发；SUCCESS 后按 request_hash 回放响应。
@@ -1935,6 +2107,7 @@ ON COLUMN t_order_request.response_body IS '成功响应报文JSON，用于幂�
 COMMENT
 ON COLUMN t_order_request.expire_at IS '过期时间，由订单服务定时清理';
 
+-- @@schema MALL_ORDER
 -- ----------------------------
 -- Seata Saga 状态机存储（P8）
 -- 列名与 seata-saga-engine-store 的 StateLangStoreSqls / StateLogStoreSqls 对齐。
@@ -2010,6 +2183,7 @@ CREATE INDEX idx_seata_state_inst_machine ON seata_state_inst (machine_inst_id);
 COMMENT
 ON TABLE seata_state_inst IS 'Seata Saga 状态明细：每个状态的动作、入参、出参与补偿关系';
 
+-- @@schema SYSDBA
 -- ----------------------------
 -- Seata TC 事务协调器存储（store.mode=db）
 -- 列名与 seata 2.x DB 存储 SQL（global / branch / lock / distributed lock）对齐。
@@ -2083,13 +2257,16 @@ COMMENT
 ON TABLE distributed_lock IS 'Seata TC 集群分布式锁';
 
 -- TC 启动时会抢占以下分布式锁，缺失会导致锁初始化失败。
+-- @@seed start
 INSERT INTO distributed_lock (lock_key, lock_value, expire) VALUES ('AsyncCommitting', ' ', 0);
 INSERT INTO distributed_lock (lock_key, lock_value, expire) VALUES ('RetryCommitting', ' ', 0);
 INSERT INTO distributed_lock (lock_key, lock_value, expire) VALUES ('RetryRollbacking', ' ', 0);
 INSERT INTO distributed_lock (lock_key, lock_value, expire) VALUES ('TxTimeoutCheck', ' ', 0);
+-- @@seed end
 
 COMMIT;
 
+-- @@schema MALL_USER
 -- ===============================================================
 -- PART 2  省市区基础数据（t_region + 全国三级行政区划数据）
 -- ===============================================================
@@ -2110,6 +2287,7 @@ CREATE INDEX idx_region_parent ON t_region (parent_id);
 CREATE INDEX idx_region_code ON t_region (code);
 
 -- ---------- 全国三级行政区划数据（省/市/区县） ----------
+-- @@seed start
 INSERT INTO t_region (parent_id, code, name, level, sort)
 VALUES (0, '11', '北京市', 1, 0);
 INSERT INTO t_region (parent_id, code, name, level, sort)
@@ -8968,6 +9146,7 @@ INSERT INTO t_region (parent_id, code, name, level, sort)
 VALUES (3417, '659011', '新星市', 3, 0);
 INSERT INTO t_region (parent_id, code, name, level, sort)
 VALUES (3417, '659012', '白杨市', 3, 0);
+-- @@seed end
 
 -- ===============================================================
 -- PART 3  用户收货地址表（t_shipping_address）
@@ -8998,6 +9177,7 @@ CREATE INDEX idx_ssa_user ON t_shipping_address (user_id);
 -- idx_payment_order_channel_status_paid_time
 -- idx_refund_order_status_success_time
 
+-- @@schema MALL_CART
 -- ===============================================================
 -- PART 4  购物车表（t_cart_item）
 -- ===============================================================
@@ -9017,6 +9197,7 @@ CREATE TABLE t_cart_item
     CONSTRAINT uk_cart_user_product UNIQUE (user_id, product_id)
 );
 
+-- @@schema MALL_ORDER
 -- ===============================================================
 -- PART 5  销售统计 CQRS 日聚合读表（t_sales_daily_stat / t_product_sales_daily_stat）
 -- ===============================================================
@@ -9058,6 +9239,355 @@ CREATE TABLE t_product_sales_daily_stat
     CONSTRAINT uk_prod_sales_daily_date_sku UNIQUE (stat_date, product_id)
 );
 CREATE INDEX idx_prod_sales_daily_date ON t_product_sales_daily_stat (stat_date);
+
+-- =====================================================================
+-- 域内共享基础设施：t_local_message（事务性发件箱）+ t_consumer_dedupe（消费去重）
+-- 每个限界上下文 schema 各建一份，服务只访问本域 schema，禁止跨 schema 读写。
+-- 单 schema 执行（MALL_IT）时按顺序 DROP/CREATE，最终结构与多 schema 一致。
+-- =====================================================================
+
+-- @@schema MALL_USER
+DROP TABLE IF EXISTS t_local_message CASCADE;
+DROP TABLE IF EXISTS t_consumer_dedupe CASCADE;
+CREATE TABLE t_local_message
+(
+    id              BIGINT IDENTITY(1, 1) NOT NULL,
+    biz_type        VARCHAR(32)                   NOT NULL,
+    biz_no          VARCHAR(64)                   NOT NULL,
+    message_content CLOB                          NOT NULL,
+    status          VARCHAR(16) DEFAULT 'PENDING' NOT NULL,
+    retry_count     INT         DEFAULT 0         NOT NULL,
+    next_retry_time TIMESTAMP                     NOT NULL,
+    create_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    update_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_local_message PRIMARY KEY (id)
+);
+CREATE INDEX idx_local_message_scan ON t_local_message (status, next_retry_time);
+CREATE INDEX idx_local_message_biz ON t_local_message (biz_type, biz_no);
+COMMENT
+ON TABLE t_local_message IS '本地消息表（事务性发件箱）：延迟关单/退款同步消息可靠投递与消费回写';
+COMMENT
+ON COLUMN t_local_message.biz_type IS '业务类型：ORDER_CLOSE-延迟关单，REFUND_SYNC-退款状态同步，PAYMENT_SUCCEEDED-支付成交，DUPLICATE_PAYMENT_DETECTED-重复支付，PAYMENT_LATE_ARRIVED-晚到支付';
+COMMENT
+ON COLUMN t_local_message.biz_no IS '业务单号：orderNo/refundNo';
+COMMENT
+ON COLUMN t_local_message.message_content IS '消息内容JSON（与MQ消息体一致）';
+COMMENT
+ON COLUMN t_local_message.status IS '状态：PENDING-待投递，SENT-已投递(发送者确认)，CONSUMED-已消费(消费成功回写)，FAILED-投递失败待人工补偿';
+COMMENT
+ON COLUMN t_local_message.retry_count IS '投递重试次数';
+COMMENT
+ON COLUMN t_local_message.next_retry_time IS '下次重试时间';
+CREATE TABLE t_consumer_dedupe
+(
+    id          BIGINT IDENTITY(1, 1) NOT NULL,
+    consumer    VARCHAR(64)  NOT NULL,
+    event_id    VARCHAR(128) NOT NULL,
+    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_consumer_dedupe PRIMARY KEY (id),
+    CONSTRAINT uk_consumer_dedupe UNIQUE (consumer, event_id)
+);
+COMMENT
+ON TABLE t_consumer_dedupe IS '跨上下文消费去重：consumer + eventId 唯一，重复投递直接 ACK';
+COMMENT
+ON COLUMN t_consumer_dedupe.consumer IS '消费者标识（如 order.payment-succeeded）';
+COMMENT
+ON COLUMN t_consumer_dedupe.event_id IS '事件唯一标识（paymentNo）';
+
+-- @@schema MALL_CART
+DROP TABLE IF EXISTS t_local_message CASCADE;
+DROP TABLE IF EXISTS t_consumer_dedupe CASCADE;
+CREATE TABLE t_local_message
+(
+    id              BIGINT IDENTITY(1, 1) NOT NULL,
+    biz_type        VARCHAR(32)                   NOT NULL,
+    biz_no          VARCHAR(64)                   NOT NULL,
+    message_content CLOB                          NOT NULL,
+    status          VARCHAR(16) DEFAULT 'PENDING' NOT NULL,
+    retry_count     INT         DEFAULT 0         NOT NULL,
+    next_retry_time TIMESTAMP                     NOT NULL,
+    create_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    update_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_local_message PRIMARY KEY (id)
+);
+CREATE INDEX idx_local_message_scan ON t_local_message (status, next_retry_time);
+CREATE INDEX idx_local_message_biz ON t_local_message (biz_type, biz_no);
+COMMENT
+ON TABLE t_local_message IS '本地消息表（事务性发件箱）：延迟关单/退款同步消息可靠投递与消费回写';
+COMMENT
+ON COLUMN t_local_message.biz_type IS '业务类型：ORDER_CLOSE-延迟关单，REFUND_SYNC-退款状态同步，PAYMENT_SUCCEEDED-支付成交，DUPLICATE_PAYMENT_DETECTED-重复支付，PAYMENT_LATE_ARRIVED-晚到支付';
+COMMENT
+ON COLUMN t_local_message.biz_no IS '业务单号：orderNo/refundNo';
+COMMENT
+ON COLUMN t_local_message.message_content IS '消息内容JSON（与MQ消息体一致）';
+COMMENT
+ON COLUMN t_local_message.status IS '状态：PENDING-待投递，SENT-已投递(发送者确认)，CONSUMED-已消费(消费成功回写)，FAILED-投递失败待人工补偿';
+COMMENT
+ON COLUMN t_local_message.retry_count IS '投递重试次数';
+COMMENT
+ON COLUMN t_local_message.next_retry_time IS '下次重试时间';
+CREATE TABLE t_consumer_dedupe
+(
+    id          BIGINT IDENTITY(1, 1) NOT NULL,
+    consumer    VARCHAR(64)  NOT NULL,
+    event_id    VARCHAR(128) NOT NULL,
+    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_consumer_dedupe PRIMARY KEY (id),
+    CONSTRAINT uk_consumer_dedupe UNIQUE (consumer, event_id)
+);
+COMMENT
+ON TABLE t_consumer_dedupe IS '跨上下文消费去重：consumer + eventId 唯一，重复投递直接 ACK';
+COMMENT
+ON COLUMN t_consumer_dedupe.consumer IS '消费者标识（如 order.payment-succeeded）';
+COMMENT
+ON COLUMN t_consumer_dedupe.event_id IS '事件唯一标识（paymentNo）';
+
+-- @@schema MALL_PRODUCT
+DROP TABLE IF EXISTS t_local_message CASCADE;
+DROP TABLE IF EXISTS t_consumer_dedupe CASCADE;
+CREATE TABLE t_local_message
+(
+    id              BIGINT IDENTITY(1, 1) NOT NULL,
+    biz_type        VARCHAR(32)                   NOT NULL,
+    biz_no          VARCHAR(64)                   NOT NULL,
+    message_content CLOB                          NOT NULL,
+    status          VARCHAR(16) DEFAULT 'PENDING' NOT NULL,
+    retry_count     INT         DEFAULT 0         NOT NULL,
+    next_retry_time TIMESTAMP                     NOT NULL,
+    create_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    update_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_local_message PRIMARY KEY (id)
+);
+CREATE INDEX idx_local_message_scan ON t_local_message (status, next_retry_time);
+CREATE INDEX idx_local_message_biz ON t_local_message (biz_type, biz_no);
+COMMENT
+ON TABLE t_local_message IS '本地消息表（事务性发件箱）：延迟关单/退款同步消息可靠投递与消费回写';
+COMMENT
+ON COLUMN t_local_message.biz_type IS '业务类型：ORDER_CLOSE-延迟关单，REFUND_SYNC-退款状态同步，PAYMENT_SUCCEEDED-支付成交，DUPLICATE_PAYMENT_DETECTED-重复支付，PAYMENT_LATE_ARRIVED-晚到支付';
+COMMENT
+ON COLUMN t_local_message.biz_no IS '业务单号：orderNo/refundNo';
+COMMENT
+ON COLUMN t_local_message.message_content IS '消息内容JSON（与MQ消息体一致）';
+COMMENT
+ON COLUMN t_local_message.status IS '状态：PENDING-待投递，SENT-已投递(发送者确认)，CONSUMED-已消费(消费成功回写)，FAILED-投递失败待人工补偿';
+COMMENT
+ON COLUMN t_local_message.retry_count IS '投递重试次数';
+COMMENT
+ON COLUMN t_local_message.next_retry_time IS '下次重试时间';
+CREATE TABLE t_consumer_dedupe
+(
+    id          BIGINT IDENTITY(1, 1) NOT NULL,
+    consumer    VARCHAR(64)  NOT NULL,
+    event_id    VARCHAR(128) NOT NULL,
+    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_consumer_dedupe PRIMARY KEY (id),
+    CONSTRAINT uk_consumer_dedupe UNIQUE (consumer, event_id)
+);
+COMMENT
+ON TABLE t_consumer_dedupe IS '跨上下文消费去重：consumer + eventId 唯一，重复投递直接 ACK';
+COMMENT
+ON COLUMN t_consumer_dedupe.consumer IS '消费者标识（如 order.payment-succeeded）';
+COMMENT
+ON COLUMN t_consumer_dedupe.event_id IS '事件唯一标识（paymentNo）';
+
+-- @@schema MALL_ORDER
+DROP TABLE IF EXISTS t_local_message CASCADE;
+DROP TABLE IF EXISTS t_consumer_dedupe CASCADE;
+CREATE TABLE t_local_message
+(
+    id              BIGINT IDENTITY(1, 1) NOT NULL,
+    biz_type        VARCHAR(32)                   NOT NULL,
+    biz_no          VARCHAR(64)                   NOT NULL,
+    message_content CLOB                          NOT NULL,
+    status          VARCHAR(16) DEFAULT 'PENDING' NOT NULL,
+    retry_count     INT         DEFAULT 0         NOT NULL,
+    next_retry_time TIMESTAMP                     NOT NULL,
+    create_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    update_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_local_message PRIMARY KEY (id)
+);
+CREATE INDEX idx_local_message_scan ON t_local_message (status, next_retry_time);
+CREATE INDEX idx_local_message_biz ON t_local_message (biz_type, biz_no);
+COMMENT
+ON TABLE t_local_message IS '本地消息表（事务性发件箱）：延迟关单/退款同步消息可靠投递与消费回写';
+COMMENT
+ON COLUMN t_local_message.biz_type IS '业务类型：ORDER_CLOSE-延迟关单，REFUND_SYNC-退款状态同步，PAYMENT_SUCCEEDED-支付成交，DUPLICATE_PAYMENT_DETECTED-重复支付，PAYMENT_LATE_ARRIVED-晚到支付';
+COMMENT
+ON COLUMN t_local_message.biz_no IS '业务单号：orderNo/refundNo';
+COMMENT
+ON COLUMN t_local_message.message_content IS '消息内容JSON（与MQ消息体一致）';
+COMMENT
+ON COLUMN t_local_message.status IS '状态：PENDING-待投递，SENT-已投递(发送者确认)，CONSUMED-已消费(消费成功回写)，FAILED-投递失败待人工补偿';
+COMMENT
+ON COLUMN t_local_message.retry_count IS '投递重试次数';
+COMMENT
+ON COLUMN t_local_message.next_retry_time IS '下次重试时间';
+CREATE TABLE t_consumer_dedupe
+(
+    id          BIGINT IDENTITY(1, 1) NOT NULL,
+    consumer    VARCHAR(64)  NOT NULL,
+    event_id    VARCHAR(128) NOT NULL,
+    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_consumer_dedupe PRIMARY KEY (id),
+    CONSTRAINT uk_consumer_dedupe UNIQUE (consumer, event_id)
+);
+COMMENT
+ON TABLE t_consumer_dedupe IS '跨上下文消费去重：consumer + eventId 唯一，重复投递直接 ACK';
+COMMENT
+ON COLUMN t_consumer_dedupe.consumer IS '消费者标识（如 order.payment-succeeded）';
+COMMENT
+ON COLUMN t_consumer_dedupe.event_id IS '事件唯一标识（paymentNo）';
+
+-- @@schema MALL_PAYMENT
+DROP TABLE IF EXISTS t_local_message CASCADE;
+DROP TABLE IF EXISTS t_consumer_dedupe CASCADE;
+CREATE TABLE t_local_message
+(
+    id              BIGINT IDENTITY(1, 1) NOT NULL,
+    biz_type        VARCHAR(32)                   NOT NULL,
+    biz_no          VARCHAR(64)                   NOT NULL,
+    message_content CLOB                          NOT NULL,
+    status          VARCHAR(16) DEFAULT 'PENDING' NOT NULL,
+    retry_count     INT         DEFAULT 0         NOT NULL,
+    next_retry_time TIMESTAMP                     NOT NULL,
+    create_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    update_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_local_message PRIMARY KEY (id)
+);
+CREATE INDEX idx_local_message_scan ON t_local_message (status, next_retry_time);
+CREATE INDEX idx_local_message_biz ON t_local_message (biz_type, biz_no);
+COMMENT
+ON TABLE t_local_message IS '本地消息表（事务性发件箱）：延迟关单/退款同步消息可靠投递与消费回写';
+COMMENT
+ON COLUMN t_local_message.biz_type IS '业务类型：ORDER_CLOSE-延迟关单，REFUND_SYNC-退款状态同步，PAYMENT_SUCCEEDED-支付成交，DUPLICATE_PAYMENT_DETECTED-重复支付，PAYMENT_LATE_ARRIVED-晚到支付';
+COMMENT
+ON COLUMN t_local_message.biz_no IS '业务单号：orderNo/refundNo';
+COMMENT
+ON COLUMN t_local_message.message_content IS '消息内容JSON（与MQ消息体一致）';
+COMMENT
+ON COLUMN t_local_message.status IS '状态：PENDING-待投递，SENT-已投递(发送者确认)，CONSUMED-已消费(消费成功回写)，FAILED-投递失败待人工补偿';
+COMMENT
+ON COLUMN t_local_message.retry_count IS '投递重试次数';
+COMMENT
+ON COLUMN t_local_message.next_retry_time IS '下次重试时间';
+CREATE TABLE t_consumer_dedupe
+(
+    id          BIGINT IDENTITY(1, 1) NOT NULL,
+    consumer    VARCHAR(64)  NOT NULL,
+    event_id    VARCHAR(128) NOT NULL,
+    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_consumer_dedupe PRIMARY KEY (id),
+    CONSTRAINT uk_consumer_dedupe UNIQUE (consumer, event_id)
+);
+COMMENT
+ON TABLE t_consumer_dedupe IS '跨上下文消费去重：consumer + eventId 唯一，重复投递直接 ACK';
+COMMENT
+ON COLUMN t_consumer_dedupe.consumer IS '消费者标识（如 order.payment-succeeded）';
+COMMENT
+ON COLUMN t_consumer_dedupe.event_id IS '事件唯一标识（paymentNo）';
+
+-- @@schema MALL_REFUND
+DROP TABLE IF EXISTS t_local_message CASCADE;
+DROP TABLE IF EXISTS t_consumer_dedupe CASCADE;
+CREATE TABLE t_local_message
+(
+    id              BIGINT IDENTITY(1, 1) NOT NULL,
+    biz_type        VARCHAR(32)                   NOT NULL,
+    biz_no          VARCHAR(64)                   NOT NULL,
+    message_content CLOB                          NOT NULL,
+    status          VARCHAR(16) DEFAULT 'PENDING' NOT NULL,
+    retry_count     INT         DEFAULT 0         NOT NULL,
+    next_retry_time TIMESTAMP                     NOT NULL,
+    create_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    update_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_local_message PRIMARY KEY (id)
+);
+CREATE INDEX idx_local_message_scan ON t_local_message (status, next_retry_time);
+CREATE INDEX idx_local_message_biz ON t_local_message (biz_type, biz_no);
+COMMENT
+ON TABLE t_local_message IS '本地消息表（事务性发件箱）：延迟关单/退款同步消息可靠投递与消费回写';
+COMMENT
+ON COLUMN t_local_message.biz_type IS '业务类型：ORDER_CLOSE-延迟关单，REFUND_SYNC-退款状态同步，PAYMENT_SUCCEEDED-支付成交，DUPLICATE_PAYMENT_DETECTED-重复支付，PAYMENT_LATE_ARRIVED-晚到支付';
+COMMENT
+ON COLUMN t_local_message.biz_no IS '业务单号：orderNo/refundNo';
+COMMENT
+ON COLUMN t_local_message.message_content IS '消息内容JSON（与MQ消息体一致）';
+COMMENT
+ON COLUMN t_local_message.status IS '状态：PENDING-待投递，SENT-已投递(发送者确认)，CONSUMED-已消费(消费成功回写)，FAILED-投递失败待人工补偿';
+COMMENT
+ON COLUMN t_local_message.retry_count IS '投递重试次数';
+COMMENT
+ON COLUMN t_local_message.next_retry_time IS '下次重试时间';
+CREATE TABLE t_consumer_dedupe
+(
+    id          BIGINT IDENTITY(1, 1) NOT NULL,
+    consumer    VARCHAR(64)  NOT NULL,
+    event_id    VARCHAR(128) NOT NULL,
+    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_consumer_dedupe PRIMARY KEY (id),
+    CONSTRAINT uk_consumer_dedupe UNIQUE (consumer, event_id)
+);
+COMMENT
+ON TABLE t_consumer_dedupe IS '跨上下文消费去重：consumer + eventId 唯一，重复投递直接 ACK';
+COMMENT
+ON COLUMN t_consumer_dedupe.consumer IS '消费者标识（如 order.payment-succeeded）';
+COMMENT
+ON COLUMN t_consumer_dedupe.event_id IS '事件唯一标识（paymentNo）';
+
+-- @@schema MALL_BILL
+DROP TABLE IF EXISTS t_local_message CASCADE;
+DROP TABLE IF EXISTS t_consumer_dedupe CASCADE;
+CREATE TABLE t_local_message
+(
+    id              BIGINT IDENTITY(1, 1) NOT NULL,
+    biz_type        VARCHAR(32)                   NOT NULL,
+    biz_no          VARCHAR(64)                   NOT NULL,
+    message_content CLOB                          NOT NULL,
+    status          VARCHAR(16) DEFAULT 'PENDING' NOT NULL,
+    retry_count     INT         DEFAULT 0         NOT NULL,
+    next_retry_time TIMESTAMP                     NOT NULL,
+    create_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    update_time     TIMESTAMP   DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_local_message PRIMARY KEY (id)
+);
+CREATE INDEX idx_local_message_scan ON t_local_message (status, next_retry_time);
+CREATE INDEX idx_local_message_biz ON t_local_message (biz_type, biz_no);
+COMMENT
+ON TABLE t_local_message IS '本地消息表（事务性发件箱）：延迟关单/退款同步消息可靠投递与消费回写';
+COMMENT
+ON COLUMN t_local_message.biz_type IS '业务类型：ORDER_CLOSE-延迟关单，REFUND_SYNC-退款状态同步，PAYMENT_SUCCEEDED-支付成交，DUPLICATE_PAYMENT_DETECTED-重复支付，PAYMENT_LATE_ARRIVED-晚到支付';
+COMMENT
+ON COLUMN t_local_message.biz_no IS '业务单号：orderNo/refundNo';
+COMMENT
+ON COLUMN t_local_message.message_content IS '消息内容JSON（与MQ消息体一致）';
+COMMENT
+ON COLUMN t_local_message.status IS '状态：PENDING-待投递，SENT-已投递(发送者确认)，CONSUMED-已消费(消费成功回写)，FAILED-投递失败待人工补偿';
+COMMENT
+ON COLUMN t_local_message.retry_count IS '投递重试次数';
+COMMENT
+ON COLUMN t_local_message.next_retry_time IS '下次重试时间';
+CREATE TABLE t_consumer_dedupe
+(
+    id          BIGINT IDENTITY(1, 1) NOT NULL,
+    consumer    VARCHAR(64)  NOT NULL,
+    event_id    VARCHAR(128) NOT NULL,
+    create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_consumer_dedupe PRIMARY KEY (id),
+    CONSTRAINT uk_consumer_dedupe UNIQUE (consumer, event_id)
+);
+COMMENT
+ON TABLE t_consumer_dedupe IS '跨上下文消费去重：consumer + eventId 唯一，重复投递直接 ACK';
+COMMENT
+ON COLUMN t_consumer_dedupe.consumer IS '消费者标识（如 order.payment-succeeded）';
+COMMENT
+ON COLUMN t_consumer_dedupe.event_id IS '事件唯一标识（paymentNo）';
 
 -- 初始化完成后显式提交数据
 COMMIT;

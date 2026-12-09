@@ -140,7 +140,7 @@ README）。应用侧由各进程 `application.yml` 的 `management.zipkin.traci
 `mall-user-service/src/main/resources/application.yml`、`mall-product-service/src/main/resources/application.yml`，不导入共享配置。
 DM8 默认指向本机 `127.0.0.1:5236`，可用 `DM_HOST` 覆盖为部署环境地址：
 
-- **DM8**：`DM_HOST` / `DM_PORT` / `DM_SCHEMA` / `DM_USERNAME` / `DM_PASSWORD` 环境变量覆盖
+- **DM8**：`DM_HOST` / `DM_PORT` 与各域 `DM_<域>_SCHEMA` / `DM_<域>_USER` / `DM_<域>_PASSWORD` 环境变量覆盖（域为 `USER`、`CART`、`PRODUCT`、`ORDER`、`PAYMENT`、`REFUND`、`BILL`）；密码未单独设置时回退 `DM_PASSWORD`
 - **Redis / RabbitMQ**：`spring.data.redis.*`、`spring.rabbitmq.*`
 - **Nacos**：所有进程默认注册到 `NACOS_SERVER_ADDR`（默认 `127.0.0.1:8848`）并导入 `<应用名>.yaml`；`NACOS_ENABLED=false` 可关闭注册与配置导入
 - **用户服务调用**：OpenFeign 默认按服务名 `mall-user-service` 走 Nacos 发现；可用 `USER_SERVICE_BASE_URL` 指定直连地址

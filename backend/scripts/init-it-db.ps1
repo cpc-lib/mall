@@ -44,11 +44,12 @@ if printf '%s' "$check" | grep -qE 'has error|\[-[0-9]+\]'; then
 fi
 
 # schema.sql 带 UTF-8 BOM，拼接到非首行后会让 disql 把 BOM 当作语句内容，先去掉 3 字节 BOM。
+# `-- @@schema` / `-- @@seed` 标记同样是整行注释，会被下面的 grep 过滤；因此所有对象落到 MALL_IT 单 schema。
 tail -c +4 /dm8-init/schema.sql > /tmp/it-schema-nobom.sql
 {
   echo "SET DEFINE OFF"
   echo "SET SCHEMA ${DM_SCHEMA};"
-  grep -v -e '^[[:space:]]*--' -e '^[[:space:]]*$' /tmp/it-schema-nobom.sql
+  grep -v -e '^[[:space:]]*--' -e '^[[:space:]]*@@' -e '^[[:space:]]*$' /tmp/it-schema-nobom.sql
 } > /tmp/it-schema.sql
 rm -f /tmp/it-schema-nobom.sql
 

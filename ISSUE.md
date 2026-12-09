@@ -4,6 +4,18 @@
 
 ## 待处理
 
+### OPTIMIZE 缺口待办（2026-12-09 按代码核对）
+
+- [x] **[P1] 秒杀网关 Redis 三维令牌桶与熔断降级（OPTIMIZE #1）**：已删除进程内 `RateLimitGlobalFilter`，改用 `RequestRateLimiter + RedisRateLimiter`，IP / userId / activityId 使用三个独立限流器，避免同一路由的 `redis-rate-limiter.*` 参数互相覆盖；阈值沿用 `mall.rate-limit.max-requests-per-*-per-second`，总开关关闭时三维均跳过 Redis。秒杀下单与领券已接入 Resilience4j 熔断（20 次窗口、至少 10 次、失败率 50%、5 秒超时、打开 10 秒）与统一 503 JSON 回退。真实运行验证：IP=1 第二次 429；同一用户跨两个实例第二次 429；活动容量=2 时跨实例第三次 429；关闭限流后无 `X-RateLimit-*`；故障下游前 10 次进入 503 回退、后续 2 次被熔断器拒绝。
+- [ ] **[P1] 秒杀链路真实压测验收（OPTIMIZE #1）**：Redis 三维令牌桶与熔断已完成，但 **P99 < 150ms、压测下零超卖与无效流量不打穿 DB 尚未通过真实压测证明**；需在目标环境准备压测数据与监控后单独验收，不得以单测或单次冒烟代替。
+- [x] **[P1] 支付凭据 `key_version` 与主密钥轮换（OPTIMIZE #3）**：`SecretCipher` 支持多版本密钥与 `ENC:v{n}:` 密文前缀，`t_payment_channel` 新增 `key_version`，`PaymentChannelService.rotateSecrets()` + `POST /api/payment-channel/rotate-secrets` + `backend/scripts/rotate-payment-secrets.ps1` 支持存量行平滑重加密。存量库需先执行 `ALTER TABLE t_payment_channel ADD key_version INT DEFAULT 0 NOT NULL`。
+- [x] **[P1] 账单导入与对账多币种（OPTIMIZE #4）**：`ChannelBillRecordDTO` 增加 `currency`，Stripe 按渠道配置、PayPal 默认 `USD`、支付宝/微信 `CNY`；账单记录使用真实币种，拉单与对账遇到同批次多币种直接拒绝，批次汇总与 VO/管理端汇总表暴露币种；无汇率源，不做跨币种折算，靠单批次单币种保证净额不混算。
+- [x] **[P1] 资金/结算账核对视图（OPTIMIZE #5）**：新增 `t_payout`、`t_payout_reconcile_discrepancy`、`t_bill_record.fee_amount`；`PayoutLedgerService` 提供 Payout 登记（渠道结算单号幂等）、结算账汇总（支付-退款-手续费 vs 实际结算净额）、差异自动开单/差额消除自动核销与人工处理；`PayoutLedgerController`（`/api/reconciliation/payouts/**`）+ 管理端对账页“结算账”抽屉。当前 Payout 由人工登记，渠道 Payout API 自动拉取未接入。
+- [x] **[P2] 按限界上下文拆分 DM8 schema/实例（OPTIMIZE #7）**：已在同一 DM8 实例内为 7 个领域服务建立独立 schema 与独立账号（`MALL_USER/CART/PRODUCT/ORDER/PAYMENT/REFUND/BILL`），`schema.sql` 以 `-- @@schema` 标记归属、`-- @@seed` 标记种子；新增建号脚本与迁移/校验脚本。本地演练：备份 → 迁移 36 张源表 3717 行（行数、库存四桶、支付成交唯一、退款不超付、IDENTITY 接续全部通过）→ 发布 Nacos → 10 个服务健康 UP 且只以各自 `MALL_*` 账号连库 → `e2e-smoke.ps1 -Strict` 16 步全 PASS → 回滚到 `SYSDBA` 验证 UP → 再切回多 schema。拆分独立 DM8 实例仍作为后续阶段。
+- [x] **[P2] 优惠券过期提醒与订单侧展示（OPTIMIZE #8）**：新增 `t_coupon_notification`，订单服务每 5 分钟在分布式锁内扫描未来 24 小时到期的未使用券，以 `user_coupon_id` 唯一键和 DM8 `MERGE` 保证一券一提醒、单条失败不阻断整批；新增全站消息铃、未读数、最近消息与已读 API，订单列表/详情批量装配券名并展示抵扣金额。新增 `CouponNotificationServiceImplTest` 4 条、`CheckoutServiceImplTest` 2 条；后端 216 条与 `user-ui` 20 条逻辑测试、生产构建通过。本地 DM8 已补建通知表并实测两次 `MERGE` 仅保留 1 条；其它存量环境需按 `schema.sql` 补建表，订单服务重建重启后生效。
+- [x] **[P2] DB 集成测试扩容（OPTIMIZE #10）**：`mall-order-service` 新增 `Dm8OrderItSupport` 与 4 组 IT：`CouponMapperIT`（领券配额 CAS 不超发、核销仅 UNUSED→USED、到期候选排除已提醒）、`CouponNotificationMapperIT`（MERGE 一券一条、未读计数、按用户隔离已读、分页排序）、`SeckillMapperIT`（配额 CAS 不超卖、取消回补与 sold_count 归零、追加配额、限购查询）、`SalesStatsMapperIT`（总览/月度/渠道币种分组/SKU 聚合与关键词过滤）。连同 `ProductStockMapperIT` 共 20 条真实 DM8 用例，`mvn verify -Pdb-it` 全部通过且默认 `mvn test` 不加载（surefire 216 条不含 IT）。执行仍为可选、需真实 DM8 与 `MALL_IT_DB_*` 环境变量；CI/夜间流水线接入仍由下方“E2E 进入 CI”单独跟踪。
+- [ ] **[P2] E2E 进入 CI 流水线（OPTIMIZE #10）**：已有 Windows 夜间计划任务，CI 仍无 DM8/Redis/RabbitMQ/Nacos；验收：docker-compose 基础设施 + `e2e-smoke.ps1 -Strict` 进流水线。
+
 - [x] **order-service 本地启动受 Seata 注册地址阻塞**：已解决。Seata 通过 Nacos 注册容器 IP `172.19.0.6:8091`，客户端 Netty RM 注册 30s 超时；改用 file registry 直连宿主机映射端口：启动参数 `--seata.registry.type=file --seata.service.grouplist.default=127.0.0.1:8091`。`docker-compose.yml` 保持原样（`SEATA_IP`/entrypoint 尝试无效，已回退）。
 - [x] **管理员明文密码缺失**：已确认 `admin / Admin@123456`（DB 中 hash/salt 与 `schema.sql` 种子一致，且已登录验证）；`e2e-smoke.ps1 -AdminPassword 'Admin@123456'` 可跑管理端链路。
 

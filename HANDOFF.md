@@ -2,6 +2,68 @@
 
 > 交接说明。开工前请先读本文件、`OPTIMIZE.md`、`ISSUE.md`。
 
+## 最近一次交接：DM8 同实例多 schema 拆分与本地迁移演练（2026-12-09）
+
+- 改了什么/为什么：完成 ISSUE「按限界上下文拆分 DM8 schema/实例（OPTIMIZE #7）」，在同一 DM8 实例内为 7 个领域服务建立独立 schema 与独立账号，数据库层形成限界上下文边界；不拆独立实例、不加跨 schema 授权/视图（已核对无跨域直读）。
+  - `backend/env/sql/dm8/schema.sql`：新增 `-- @@schema <NAME>` 归属标记与 `-- @@seed start/end` 种子区间；顶部 DROP 按 schema 分组；`t_local_message`/`t_consumer_dedupe` 改为 7 份（每域各一份，带 DROP）；Seata Saga 三表归 `MALL_ORDER`，Seata TC 三表与 `distributed_lock` 留 `SYSDBA`（TC 以 DB 模式启动需要，修正了计划中把 `distributed_lock` 放 `MALL_ORDER` 的笔误）。
+  - `backend/env/scripts/dm8/init-dm8-sql.sh`：把 `@@schema` 翻译为 `SET SCHEMA`；首次初始化前自动创建 7 个应用账号（`DM_APP_PASSWORD`，缺省回退 `DM_PASSWORD`）；必需表校验改用 `ALL_TABLES` 并带 owner。
+  - `backend/scripts/init-it-db.ps1`：过滤 `@@` 行，IT 仍在单 schema `MALL_IT` 执行，20 条 db-it 不受影响。
+  - 新增 `backend/scripts/init-dm8-users.ps1`（可重复建号/补授权）与 `backend/scripts/migrate-dm8-multischema.ps1`（dexp 备份、预检、结构、IDENTITY 数据复制、行数/库存四桶/支付成交唯一/退款不超付/IDENTITY 接续校验、报告）。
+  - 7 个服务 `application.yml` 与 7 份 `backend/nacos/config/mall-*-service.yaml` 改为 `DM_<域>_SCHEMA/USER/PASSWORD`，密码缺省回退 `DM_PASSWORD`；BFF/网关/Seata `DB_URL_0` 未改。
+- 关键文件：`backend/env/sql/dm8/schema.sql`、`backend/env/scripts/dm8/init-dm8-sql.sh`、`backend/scripts/{init-it-db,init-dm8-users,migrate-dm8-multischema}.ps1`、7 个 `*/src/main/resources/application.yml`、7 份 `backend/nacos/config/mall-*-service.yaml`、`backend/docs/DAMENG_DM8_OPERATIONS.md`、`README.md` 第 10/15 章、`AGENTS.md`。
+- 本地演练结果：`migrate-dm8-multischema.ps1` 备份到 `backend/logs/dm8-sysdba-20261209-011402.dmp`；迁移 36 张源表 3717 行（源库缺 `t_payout`/`t_payout_reconcile_discrepancy`，目标建空表）；行数、库存四桶（923）、`t_payment_deal` 双唯一、退款不超付、`t_product` IDENTITY 接续（16→17）全部通过。发布 Nacos 后 10 个服务健康 UP，`V$SESSIONS` 显示 7 个服务分别以 `MALL_*` 账号连库；`e2e-smoke.ps1 -Strict` 16 步全部 PASS。回滚演练：停服→恢复旧 Nacos（备份 `D:\TEMP\nacos-backup-20261209-011538`）→启动，10 个服务 UP 且只连 `SYSDBA`；随后重新发布新配置并启动，恢复多 schema 终态。
+- 验证：`mvn -B -ntp test` 21 个模块 BUILD SUCCESS（216 条，无 Java 代码改动）；`mvn verify -Pdb-it -pl mall-product-service,mall-order-service -am` 20 条 DM8 集成用例全部通过（product 4 + order 16），`MALL_IT` 已用新 `schema.sql` 重建。最终 10 个服务重新启动并全部健康 UP。
+- 运行期欠账/注意：Nacos 已发布新配置并以多 schema 运行；`backend/logs/` 下有 dexp 备份与迁移报告；`t_payout*` 在旧 `SYSDBA` 库原本缺失，本次已在 `MALL_BILL` 建成空表，历史数据无从补拷。切换窗口内新写入只在 `MALL_*`，回滚到 `SYSDBA` 需补拷或丢弃。
+- 回滚点：恢复 7 份 Nacos 配置为拆分前版本并重启即可回到 `SYSDBA`；代码回退上述 schema/脚本/配置改动。未 commit。
+
+## 上一轮交接：订单领域 DB 集成测试扩容（2026-12-09）
+
+- 改了什么/为什么：完成 ISSUE“DB 集成测试扩容（OPTIMIZE #10）”。新增 `cc.ivera.order.integration.Dm8OrderItSupport`（独立 `MALL_IT` schema、Hikari、MyBatis-Plus `SqlSessionFactory`、事务模板，加载 Coupon/CouponNotification/Seckill/SalesStats 四个 mapper XML）与 4 组 IT 共 16 条用例：
+  - `CouponMapperIT`（5）：配额 CAS 不超发、禁用模板不领券、核销仅 UNUSED→USED 且校验归属/过期、按订单归还、到期候选排除已提醒与窗口外。
+  - `CouponNotificationMapperIT`（3）：同一 `user_coupon_id` 两次 MERGE 仅 1 条且不改写首条、未读计数、非本人不可标记已读、分页按创建时间倒序。
+  - `SeckillMapperIT`（4）：配额 CAS 不超卖、禁用活动不扣减、取消回补且 `sold_count` 归零、追加配额、限购仅统计 CREATED。
+  - `SalesStatsMapperIT`（4）：总览状态/金额聚合、按月分组、渠道+币种分组不混算、SKU 聚合与关键词过滤。
+- 关键文件：`backend/mall-order-service/src/test/java/cc/ivera/order/integration/*`；规格归档 `spec/superpowers/{spec,plan}/db-it-expansion/`。
+- 验证：`mvn -B -ntp verify -Pdb-it -pl mall-order-service -am` 通过（16/16）；连同 `ProductStockMapperIT` 共 20 条 DM8 集成用例。默认 `mvn -B -ntp test` 21 个模块 BUILD SUCCESS，surefire **216 条**全绿且不含 `*IT`。`MALL_IT` 已由 `init-it-db.ps1` 重建为完整 schema；测试发现的坑：`Dm8OrderItSupport` 建表校验表名写错会触发 assumption 静默跳过（显示 Tests run: 0），已修正为 `T_SECKILL_ACTIVITY`。
+- 运行期：`verify` 的 repackage 会覆盖 order-service JAR，已先停止该进程，完成后用 `start-services.ps1` 恢复；当前 10 个服务健康检查 UP。
+- 未做：未把 `db-it` 接入 GitHub CI 或夜间任务（CI 无 DM8/中间件），仍由 ISSUE“E2E 进入 CI”跟踪；本次未改主代码、未改 `schema.sql`。
+- 回滚点：删除新增 IT 目录即可；不影响运行时代码与数据库结构。未 commit。
+
+## 上一轮交接：优惠券到期全站消息与订单优惠展示（2026-12-09）
+
+- 改了什么/为什么：完成 ISSUE / OPTIMIZE #8。订单服务新增 `t_coupon_notification` 与 `CouponExpiryNoticeScheduler`，默认每 5 分钟在 `scheduler:coupon-expiry-notice` 全局锁内扫描未来 24 小时到期的未使用券，每批 200 条；DM8 `MERGE` + `user_coupon_id` 唯一键保证一券一提醒，候选查询排除已提醒券以避免重复记录占用后续批次，单条失败不阻断整批。新增消息分页、未读数、按用户归属已读 API。
+- 订单优惠：`OrderDetailVO` 新增 `couponName`；订单详情按 `userCouponId` 装配券名，列表整页批量装配避免 N+1，原 `discountAmount` 直接用于展示。新增响应字段向后兼容，订单表未加列，未改变订单/支付/退款/库存状态机。
+- 用户端：全站 Header 新增消息铃、60 秒未读轮询、最近 10 条消息与已读后跳转营销页；`/orders` 列表展示券名和抵扣金额，新增订单详情弹窗并调用现有 `GET /api/checkout/orders/{orderNo}`。
+- 配置：`coupon.expiry-notice.enabled=true`、`ahead-hours=24`、`scan-ms=300000`，对应 `COUPON_EXPIRY_NOTICE_*` 环境变量；本地 `application.yml` 与仓库 Nacos 备份均已同步。
+- 关键文件：`backend/mall-order-service/.../CouponNotification*`、`.../CouponExpiryNoticeScheduler.java`、`.../mapper/CouponNotificationMapper.xml`、`.../CheckoutServiceImpl.java`、`backend/env/sql/dm8/schema.sql`、`user-ui/src/components/CouponNotificationBell.jsx`、`AppHeader.jsx`、`pages/OrdersV2.jsx`；规格归档 `spec/superpowers/{spec,plan}/coupon-expiry-notice/`。
+- 验证：新增 6 条测试（通知 4、订单装配 2）通过；全量 `mvn -B -ntp test` 21 个模块 BUILD SUCCESS，后端 **216 条**全绿（order-service 56）；`user-ui` 20 条逻辑测试与 `npm run build` 通过。`mvn clean test` 在 `mall-user-service` 仍被运行中 JAR 锁定而停止，未中断服务，随后用完整 `mvn test` 验证。真实 DM8 已创建通知表/索引，连续两次同一 `user_coupon_id` 的 `MERGE` 返回 1/0 行且查询仅 1 条，冒烟数据已删除。
+- 运行期欠账：本地 DM8 表已就绪，但运行中的 order-service 仍是旧 JAR，Nacos 实际配置也未发布；上线/本机启用前需重建并重启 order-service、发布仓库 `mall-order-service.yaml` 并部署 user-ui。其它存量 DM8 先按 `schema.sql` 补建 `t_coupon_notification` 与索引；未建表前设置 `COUPON_EXPIRY_NOTICE_ENABLED=false`。
+- 回滚点：回退上述订单服务、schema、配置和 user-ui 改动即可；旧代码可保留新增通知表。需要保留消息数据时先备份 `t_coupon_notification`。未 commit。
+
+## 上一轮交接：网关 Redis 三维令牌桶与熔断（2026-12-09）
+
+- 改了什么：删除网关进程内 `RateLimitGlobalFilter` 固定窗口实现，改为 `RequestRateLimiter + RedisRateLimiter`；秒杀下单与领券按 IP / userId / activityId 三维共享令牌桶限流，新增 Resilience4j 熔断、5 秒 TimeLimiter 和 `POST /fallback/hot-write` 统一 503 JSON 回退。保留原 `mall.rate-limit.*` 配置键与 `RATE_LIMIT_*` 环境变量。
+- 关键修复：同一路由多个 `redis-rate-limiter.*` 参数会按 routeId 互相覆盖，现由 `ipRedisRateLimiter` / `userRedisRateLimiter` / `activityRedisRateLimiter` 三个 Bean 各自持有阈值，路由只通过 `rate-limiter` 选择实例，不再声明 `redis-rate-limiter.*`。`server.forward-headers-strategy=none` 保留 `X-Forwarded-For` 供 IP KeyResolver 使用，避免所有请求退回直连代理地址。
+- 关键文件：`backend/mall-gateway/pom.xml`、`.../config/GatewayRateLimitConfiguration.java`、`.../interfaces/GatewayFallbackController.java`、`.../application.yml`、`backend/nacos/config/mall-gateway.yaml`；网关测试改为 `GatewayRateLimitConfigurationTest` 5 条。
+- 验证：`mvn -B -ntp test` 21 个模块 BUILD SUCCESS，后端 210 条全绿（gateway 5）。独立 18080/18081 实例实测：IP=1 第二次 429；同用户跨实例第二次 429；活动容量=2 跨实例第三次 429；`RATE_LIMIT_ENABLED=false` 时无限流头；故障下游前 10 次统一 503 回退，随后 2 次计入 `resilience4j.circuitbreaker.not.permitted.calls`。
+- 运行期欠账：主 8080 网关未重启，Nacos 实际配置也未发布，避免旧 JAR 热加载引用不存在的新 Bean。上线时先重建网关，再同步 `backend/nacos/config/mall-gateway.yaml` 并重启；Redis 为新增运行时依赖。P99 < 150ms 与压测零超卖仍在 ISSUE 单独待验。
+- 回滚点：恢复 `RateLimitGlobalFilter` 及其测试，回退网关 POM、配置与新增配置/回退类；无需 DB 回滚。未 commit。
+
+## 上一轮交接：ISSUE P1 修复（多币种账单 / 网关三维限流 / 结算账）（2026-12-09）
+
+- 改了什么：
+  - **多币种账单（ISSUE #4）**：`ChannelBillRecordDTO` 新增 `currency`；`ChannelBillPullServiceImpl` 按渠道写入真实币种（Stripe 渠道配置、PayPal 默认 `USD`、支付宝/微信 `CNY`）；`BillReconcileServiceImpl` 不再硬编码 `CNY`，拉单与对账遇到同批次多币种直接 `BizException`，`BillReconcileSummary`/VO/管理端汇总表暴露 `currency`。
+  - **网关三维限流（ISSUE #1 部分）**：`RateLimitGlobalFilter` 增加登录用户与活动/资源维度；userId 由网关用 `payment.auth.jwt-secret` 本地校验 Access Token 后解析，非法/过期退回 IP；新增配置 `mall.rate-limit.max-requests-per-user-per-second`（默认 5）与 `max-requests-per-activity-per-second`（默认 500），同步 `mall-gateway/application.yml` 与 `backend/nacos/config/mall-gateway.yaml`。Sentinel/熔断与 P99 压测仍未做，ISSUE 保持未勾选。
+  - **资金/结算账（ISSUE #5）**：`schema.sql` 新增 `t_bill_record.fee_amount`（INT，默认 0）、`t_payout`、`t_payout_reconcile_discrepancy`；新增账单域 `Payout`/`PayoutDiscrepancy`/`SettlementSummary` 模型、仓储、`PayoutLedgerServiceImpl` 与 `PayoutLedgerController`（`/api/reconciliation/payouts/**`），按“支付-退款-手续费 vs 实际结算净额”独立核对，差额开 OPEN 差异、差额消除自动核销。管理端对账页新增“结算账”抽屉（汇总、Payout 登记、差异列表）。
+- 为什么：ISSUE 待办 P1 要求修复多币种混算、网关限流维度和交易账/结算账分离。
+- 关键文件：`backend/mall-api-payment/.../ChannelBillRecordDTO.java`、`backend/mall-payment-service/.../ChannelBillPullServiceImpl.java`、`backend/mall-bill-service/.../BillReconcileServiceImpl.java`、`backend/mall-bill-service/.../PayoutLedgerServiceImpl.java`、`.../PayoutLedgerController.java`、`backend/mall-gateway/.../RateLimitGlobalFilter.java`、`backend/env/sql/dm8/schema.sql`、`admin-ui/src/pages/Reconciliation.jsx`、`admin-ui/src/components/reconciliation/SettlementLedgerDrawer.jsx`。
+- 验证：`mvn -B -ntp test` 21 个模块 BUILD SUCCESS，后端 208 条全绿（bill 27、payment 48、gateway 3）；`admin-ui npm run test:logic` 13 条、`npm run build` 通过。`mvn clean test` 因运行中的 `mall-user-service-*.jar` 文件锁无法清理，未中断服务，改用 `mvn test` 全量验证。
+- 运行期欠账（重启前必须处理）：
+  1. 存量 DM8 未执行新 DDL：`ALTER TABLE t_bill_record ADD fee_amount INT DEFAULT 0 NOT NULL`，并按 `schema.sql` 建 `t_payout`、`t_payout_reconcile_discrepancy`；`t_payment_channel.key_version` 若尚未补列，也需在重启 payment-service 前执行（`ALTER TABLE t_payment_channel ADD key_version INT DEFAULT 0 NOT NULL`）。
+  2. 当前 10 个服务仍运行旧 JAR；需先停服→`mvn package`→`start-services.ps1` 才会加载新代码与新限流配置。
+- 回滚点：回退上述后端文件与两个前端文件；新增表/字段可保留（不影响旧代码），或按 DB 备份回滚。
+- 未提交：本次改动与文档均在本地工作区，未 commit。
+
 ## 最近一次交接：领券/秒杀链路、网关路由与 Nacos 配置核对修复（2026-12-07）
 
 - 根因 A（DB 缺表）：旧库缺 `t_coupon_template`/`t_user_coupon`/`t_seckill_activity`/`t_seckill_order`，已按 `schema.sql` 建表 + 索引，并补种演示券模板 `WELCOME10`(id=1)、`FLASH85`(id=2)。
@@ -19,6 +81,7 @@
 - DM8 数据库集成测试骨架（2026-12-09）：父 POM 新增 `db-it` profile（Failsafe，默认 `mvn test` 不执行）；新增 `Dm8ItSupport`（独立 schema、Hikari、MyBatis-Plus `SqlSessionFactory`、事务模板）与 `ProductStockMapperIT` 4 条用例：预占可用转锁定、库存不足不扣减、事务回滚、`t_inventory_transaction.biz_no` 唯一键。新增 `backend/scripts/init-it-db.ps1` 初始化独立 schema（默认 `MALL_IT`，拒绝 SYSDBA）。`verify -Pdb-it` 结果 4/4 通过；默认 `mvn test -pl mall-product-service -am` 26 条通过且 surefire 报告不含 `*IT`。Failsafe 需显式 `<classesDirectory>`，否则 Spring Boot fat jar 会遮蔽主类。初始化中的两个坑：`disql` 会把 JSON 里的 `&orderNo` 当替换变量等待输入，需 `SET DEFINE OFF`；`schema.sql` 的 UTF-8 BOM 拼到非首行会被当成语句内容，需先去掉 3 字节。服务已按脚本恢复，10 个进程健康检查全部 UP。共享 `backend/env/scripts/dm8/init-dm8-sql.sh` 的同类问题也已修复：`run_sql_file` 先检测并剥离 UTF-8 BOM，再在脚本首行写入 `SET DEFINE OFF`；`bash -n` 与容器内带 BOM + `&orderNo` 的冒烟均通过，冒烟对象落在 `MALL_IT`，未触碰 SYSDBA 业务表。
 - E2E 冒烟去 SKIP 化（2026-12-09）：`e2e-smoke.ps1` 未提供 `-UserToken` 时自动注册/登录 `e2e_smoke`，自动解析/创建收货地址、按券门槛选择最便宜可售商品、领券失败时复用已有未使用券、下单前清空购物车；新增 `-Strict`，任何 `[SKIP]` 转为失败。严格模式 16 步全部 `PASS`（exit 0），覆盖下单、mark-paid、发货、退款申请/受理、STRIPE 拉单对账、统计刷新。过程中发现并修复真实缺陷：`/v1/refunds` 列表展开应为 `expand[]=data.payment_intent`，原 `expand[]=payment_intent` 被 Stripe 拒绝并导致第 15 步失败；支付服务 47 条单测通过，重建并重启后第 15 步通过。
 - E2E 夜间自动化（2026-12-09）：新增 `backend/scripts/e2e-nightly.ps1`（`-Strict` 冒烟、默认对账昨日 STRIPE、结果写 `backend/logs/e2e-nightly-*.log` 并返回退出码）与 `register-nightly-e2e.ps1`（注册每日 02:30 计划任务，需管理员 PowerShell，密码存 HKCU `MALL_ADMIN_PASSWORD`，仅登录态有效）。`e2e-smoke.ps1` 第 15 步新增幂等处理：同渠道同账单日已导入时查询 `/api/reconciliation/imports` 确认批次后按通过，夜间重跑不再失败。验证：非提权注册给出明确权限报错；提权注册 `MallE2E-Nightly` 成功（State=Ready，NextRun 次日 02:30），手动触发一次 `LastTaskResult=0`，日志 16 步全 PASS。未接入 GitHub 托管 CI 的原因：DM8 驱动与 Nacos 达梦 Mapper 插件未纳入仓库，且 10 个 JVM + 中间件超出 7GB runner 内存。
+- OPTIMIZE 状态校准（2026-12-09）：按代码核对把 #1/#3/#5/#7 的 ✅ 降为 ◐，并修正 #4（`t_bill_record` 已有 `currency`，真正缺口是导入硬编码 CNY/1）、#8（`CATEGORY` 已实现，缺过期提醒与订单侧展示）、#10（195 条测试、db-it 骨架、E2E 去 SKIP + 夜间任务，仍未进 CI）。顶部新增状态汇总，缺口已转 ISSUE「OPTIMIZE 缺口待办」。
 - 重复下单幂等补强（2026-12-09）：新增 `OrderCreatedException`，`CheckoutSagaService` 在 Saga `SU` 后读取订单详情失败时改抛该异常，`OrderIdempotencyService` 据此把记录推进 `SUCCESS`（报文为空），同 key 重试不再重建订单；`markSuccess` 失败重试一次并告警，避免长期停留 `PROCESSING`。前端新增 `user-ui/src/utils/checkoutIdempotency.js`，按“支付方式/地址/券/已选商品数量”指纹在 `sessionStorage` 复用幂等键、成功后清理，覆盖响应丢失后重复点击。测试：`OrderIdempotencyServiceTest` 12 条、`checkout-idempotency.test.mjs` 7 条；全量 `mvn -B -ntp test` 195 条通过（order-service 50 条），`user-ui` 逻辑测试 20 条与 `npm run build` 通过。存储兼容：`sessionStorage` 被禁用、读取抛 `SecurityError` 或写入失败时自动降级为页面内存并始终镜像，保证无异常且重试复用同一键。回滚点：上述 4 个后端文件与 2 个前端文件。
 
 - 退款 Webhook 签名回调端到端验证（2026-12-07）：基础设施已恢复（DM8/Redis/RabbitMQ/Nacos 可达），payment/refund/gateway 健康，`payment.refund.notified.refund.queue` 有消费者。因 `t_payment_channel` 各渠道密钥均为空，采用临时本地 Stripe 测试密钥生成合法 `Stripe-Signature`（HMAC-SHA256）直连网关验证：合法签名返回 200，篡改签名返回 400（"Stripe Webhook 验签失败"）。链路完整走通：payment 写 Outbox（`t_local_message` REFUND_CHANNEL_NOTIFIED，状态 SENT）→ refund 消费 → `t_consumer_dedupe` 记录 → `t_refund_info`/`t_refund_order` 均变 SUCCESS。验证后已清理测试退款单、Outbox、去重记录，并把 `stripe_webhook_secret` 还原为 NULL 后调用 `/api/payment-config/reload` 重载缓存。注意：支付配置有内存缓存，直改库后必须调用该接口或重启 payment 服务才生效。PayPal/微信/YunGouOS 仍需真实商户凭据补验。
